@@ -1,6 +1,6 @@
 # Measuring Simweft
 
-Run `./lab verify` before comparing performance. The trajectory checks cover the five reference scenarios. The native benchmarks measure update work separately from trace generation. All commands run from the repository root after `./lab bootstrap` and require GNU time at `/usr/bin/time`. The scaling experiments also use `prlimit` from util-linux.
+Run `./lab verify` before comparing performance. The trajectory checks cover the five reference scenarios. The engine benchmarks measure update work separately from trace generation. The CLI benchmark includes process startup and output. All commands run from the repository root after `./lab bootstrap` and require Python 3.11+, Node.js 18+ and GNU time at `/usr/bin/time`. The scaling experiments also use `prlimit` from util-linux.
 
 ```sh
 ./lab bench
@@ -33,6 +33,21 @@ The initialization phase runs one untimed replication relative to the comparison
 The default is nine measured trials each at 1, 100, 1,000 and 10,000 replications. The driver accepts batch sizes up to 100,000 and limits each measured process to 90 seconds. Small timing differences can come from process scheduling or CPU frequency changes. This benchmark measures native typed calls on one model. Use separate measurements for host throughput or the memory cost of collecting all results.
 
 ## Comparing releases
+
+### Standalone command line
+
+```sh
+./lab bench-cli --trials 9 --replications 1000 10000 100000
+./lab bench-cli --backend wasm --trials 5 --replications 1000 10000
+```
+
+The [driver](../tools/benchmark_cli.py) needs Git history containing M2.1 at `97657d702bb742907fd1acbee1468fced9ca3f22`. It extracts that revision to a temporary directory and compiles its own runner with the current toolchain. It alternates the M2.1 Python command and the standalone executable, discards one warm-up per case and checks the SHA-256 of **every** output against the first M2.1 run. It also checks the record count on each batch.
+
+`experiment models` measures startup plus registry loading and formatting. Batches run wealth with 16 agents for eight steps, using root seed 42. Elapsed wall time includes launcher and process startup, GNU time and timeout wrappers, simulation, serialization and writing stdout to a temporary file. It excludes compilation, reading the file back and hashing it. Each process has a 120-second timeout. For WebAssembly, the run includes one Node.js process per command. The peak RSS from GNU time does not sum the simultaneous memory of multiple processes.
+
+The default is nine trials at 1,000 and 10,000 replications. Reports go to `.work/cli-benchmark-native.json` and `.work/cli-benchmark-wasm.json`, or to `--output PATH`. Use `bench-experiment` above for timing the typed Blood API in isolation.
+
+### Engine workloads
 
 `./lab compare-bench` runs 21 measured trials per variant at 64 and 1,024 steps. It reports the median, 10th and 90th percentile update times in the JSON, plus throughput and allocations. The current release also runs 512 warm-up steps followed by 512 timed steps in the same process. That interval checks whether the warmed model still allocates. The warm-up work is included in its initialization figures.
 

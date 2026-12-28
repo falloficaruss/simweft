@@ -6,12 +6,33 @@ Start with fixed steps. A single event clock also lets you change a rule between
 
 ## Run your first model
 
-On Ubuntu 24.04 x86-64, install Bash, curl, tar, dpkg, coreutils, `build-essential`, Python 3.11+ and Node 18+ with WebAssembly support. From the repository root, run
+The standalone `simweft` executable runs on Linux x86-64 with glibc 2.34 or newer. Native runs need no Python, Node.js or compiler. If you have the local release archive and its checksum, run these commands from their directory.
+
+```sh
+sha256sum --check simweft-0.1.0-linux-x86_64.tar.gz.sha256
+tar -xzf simweft-0.1.0-linux-x86_64.tar.gz
+cd simweft-0.1.0-linux-x86_64
+sha256sum --check SHA256SUMS
+./bin/simweft run claims --count 2 --steps 4 --seed 42
+```
+
+You can copy just `bin/simweft` for native use. For `--backend wasm`, install Node.js 18+ and keep `libexec/simweft` alongside `bin`. Both backends read files relative to your working directory. The [archive guide](cli/RELEASE.md) includes a first experiment and a replay.
+
+### Build from source
+
+On Ubuntu 24.04 x86-64, install Bash, curl, GNU tar, gzip, dpkg, coreutils, sed and `build-essential`. From the repository root, run
 
 ```sh
 ./lab bootstrap
-./lab run claims --count 2 --steps 4 --seed 42
+./lab dist
+.work/bin/simweft run claims --count 2 --steps 4 --seed 42
 ```
+
+Bootstrap verifies pinned archives and installs Blood, Clang 18 and the WebAssembly linker under `.tools/`. It uses compatible system LLVM libraries when available. Blood also uses the user's compiler cache. Once set up, the driver runs offline. `./lab dist` writes the archive and its SHA-256 file to `.work/dist/`.
+
+The remaining examples use the source checkout. `./lab run`, `./lab experiment` and `./lab compare` build and invoke the same executable. In an extracted archive, replace `./lab` with `./bin/simweft` and create `.work/` for any output files.
+
+### Read the trace
 
 West and East each send one player to claim a single site. The two teams have IDs 1 and 2. Their players have IDs 3 and 4. Each line of output is a JSON snapshot. Look at `proposals`, `accepted` and each team's `wins`.
 
@@ -24,8 +45,6 @@ West and East each send one player to claim a single site. The two teams have ID
 | 4 | 40 | Fewest team wins | 3, 4 | 4 | 2 | 2 |
 
 The signal at time 15 changes the rule before step two. Ties still go to the lowest player ID. The [claims tutorial](examples/claims/README.md) shows how to cancel this signal and compare the winners in Blood. Its [model](examples/claims/model.blood) depends only on the [Simweft package](simweft/README.md).
-
-Bootstrap verifies pinned archives and installs Blood, Clang 18 and the WebAssembly linker under `.tools/`. It uses compatible system LLVM libraries when available. Blood also uses the user's compiler cache. Builds and measurements go into `.work/`. Once set up, the driver runs offline.
 
 ## Explore the models
 
@@ -66,6 +85,8 @@ The [experiment guide](examples/experiments/README.md) covers direct commands, r
 
 ## Reproduce a run
 
+To compare native and WebAssembly traces, install Node.js 18+ with WebAssembly support. The development tests, independent comparison tools and benchmarks also use Python 3.11+. Release checks use `readelf` from binutils.
+
 ```sh
 mkdir -p .work
 ./lab run claims --count 2 --steps 4 --seed 42 > .work/native.jsonl
@@ -81,16 +102,19 @@ Each of the five scenarios runs under 24 configurations, for 1,490 reference sna
 | Command | Purpose |
 |---|---|
 | `./lab test` | Type-check, lint and run native Blood and host tests |
-| `./lab build` | Build native libraries, C headers and WebAssembly modules for traces and experiments |
+| `./lab build` | Build `.work/bin/simweft`, its WebAssembly companions, native test libraries and C headers |
+| `./lab dist` | Package the executable, optional WebAssembly support, examples, usage guide and checksums |
+| `./lab verify-cli` | Relocate the archive, exercise both backends and register a model in a disposable workspace |
 | `./lab verify` | Run tests and compare native and Node WebAssembly trajectories and experiment records |
 | `./lab browser` | Use headless Chromium for the WebAssembly comparison |
 | `./lab mesa` | Include the separate Mesa controls |
 | `./lab bench --trials 9` | Measure native storage layouts and all three models with GNU time available at `/usr/bin/time` |
 | `./lab bench-experiment` | Compare streaming replications with a manual loop, checking both against standalone traces |
+| `./lab bench-cli` | Measure startup, throughput and peak memory against the M2.1 launcher from Git |
 | `./lab profile` | Time proposal, resolution, validation, commit and alliance work in an isolated native build |
 | `./lab scale --sizes 1000 10000` | Measure iteration, population churn, grid moves and membership queries |
 | `./lab compare-bench` | Interleave available native releases and check steady-state allocations |
-| `./lab all` | Run native, portable VM and guarded release tests, verify with Mesa, then benchmark |
+| `./lab all` | Run native, portable VM and guarded release tests, verify Mesa and the archive, then benchmark |
 
 The [benchmark guide](benchmarks/README.md) explains reference builds, resource limits and how to read the raw samples. The full scaling suite covers up to one million agents and runs separately from `./lab all`.
 
@@ -102,6 +126,7 @@ For `mesa` and `all`, supply Git, a separate Mesa checkout and a Python environm
 
 - [`simweft/`](simweft/README.md) contains the modelling API. Its interfaces are experimental.
 - [`examples/claims/`](examples/claims/), [`examples/queue/`](examples/queue/) and [`models/`](models/) are ordinary consumers of the package.
+- [`cli/`](cli/) contains the Blood executable for traces, experiments and comparison.
 - [`runner/`](runner/) registers models and their final observations for the experiment CLI.
 - [`harness/`](harness/) owns the test exports and JSON snapshots. The library has no host bindings.
 - [`tools/`](tools/) contains the host adapters and verification code. [`benchmarks/`](benchmarks/) measures updates separately from trace generation.

@@ -8,8 +8,6 @@ from experiment import (
     MAX_U64,
     Prepared,
     decode,
-    definition_from,
-    parser,
     registry,
     selection,
     validate,
@@ -60,64 +58,6 @@ class DefinitionTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 decode(text)
-
-    def test_one_source_of_settings(self):
-        cli = parser()
-        file = str(self.file)
-        self.assertEqual(
-            definition_from(cli.parse_args(["run", file]), []), self.definition
-        )
-        args = cli.parse_args(
-            [
-                "run",
-                "--model",
-                "wealth",
-                "--seed",
-                "42",
-                "--replications",
-                "100",
-                "--steps",
-                "1024",
-                "--count",
-                "256",
-            ]
-        )
-        self.assertEqual(definition_from(args, []), self.definition)
-        for option in (
-            "model",
-            "model-version",
-            "name",
-            "seed",
-            "replications",
-            "steps",
-            "count",
-            "parameters",
-        ):
-            with (
-                self.subTest(option=option),
-                self.assertRaisesRegex(ValueError, "overrides"),
-            ):
-                definition_from(cli.parse_args(["run", file, "--" + option, "0"]), [])
-        with self.assertRaises(ValueError):
-            definition_from(cli.parse_args(["run"]), [])
-
-    def test_defaults_come_from_the_selected_model_version(self):
-        cli = parser()
-        catalog = [
-            {"model": "custom", "model_version": "1"},
-            {
-                "model": "custom",
-                "model_version": "2",
-                "default_parameters": {"stock": 5},
-            },
-        ]
-        args = ["run", "--model", "custom"]
-        with self.assertRaisesRegex(ValueError, "requires --parameters"):
-            definition_from(cli.parse_args(args), catalog)
-        direct = definition_from(
-            cli.parse_args([*args, "--model-version", "2"]), catalog
-        )
-        self.assertEqual(direct["parameters"], {"stock": 5})
 
     def test_invalid_registry_or_parameters_never_start_a_run(self):
         entry = {"model": "wealth", "model_version": "1"}

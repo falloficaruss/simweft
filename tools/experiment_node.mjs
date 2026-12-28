@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { openRunner } from "./experiment.mjs";
 
-const runner = await openRunner(await readFile(".work/runner.wasm"));
+const runner = await openRunner(await readFile(process.argv[2] ?? ".work/runner.wasm"));
 try {
     for await (const line of createInterface({ input: process.stdin })) {
         const reply = runner.call(JSON.parse(line));

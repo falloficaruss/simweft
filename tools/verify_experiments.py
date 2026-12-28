@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -217,7 +216,7 @@ def verify_experiments(target, traces=wasm):
 
 def cli(*args, status=0):
     result = subprocess.run(
-        [sys.executable, "tools/experiment.py", *map(str, args)],
+        [".work/bin/simweft", "experiment", *map(str, args)],
         check=False,
         capture_output=True,
         timeout=120,

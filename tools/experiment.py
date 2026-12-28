@@ -1,13 +1,7 @@
-"""Validate a versioned experiment and stream independent final observations."""
+"""Independent M2.1 input and JSON Lines reference for the verification tools."""
 
-import argparse
 import json
 import re
-import sys
-from contextlib import nullcontext
-from pathlib import Path
-
-from experiment_host import open_runner
 
 MAX_U64 = (1 << 64) - 1
 FIELDS = (
@@ -99,7 +93,7 @@ def lookup(catalog, model, version):
             return index
     if any(entry["model"] == model for entry in catalog):
         raise InvalidDefinition(f"unknown version {version!r} of {model!r}")
-    raise InvalidDefinition(f"unknown model {model!r}, see './lab experiment models'")
+    raise InvalidDefinition(f"unknown model {model!r}")
 
 
 class Prepared:
@@ -153,145 +147,3 @@ def selection(count, replication=None, start=None, limit=None):
     if not 0 <= start < count or not 1 <= limit <= count - start:
         raise ValueError(f"replication selection outside IDs 0 through {count - 1}")
     return range(start, start + limit)
-
-
-def definition_from(args, catalog):
-    if args.file is not None:
-        if any(
-            value is not None
-            for value in (
-                args.name,
-                args.model,
-                args.model_version,
-                args.parameters,
-                args.count,
-                args.seed,
-                args.replications,
-                args.steps,
-            )
-        ):
-            raise ValueError(
-                "an experiment file cannot be combined with model or experiment overrides"
-            )
-        return decode(args.file.read_text(encoding="utf-8"))
-    if args.model is None:
-        raise ValueError("provide an experiment file or --model")
-    version = args.model_version if args.model_version is not None else "1"
-    if args.parameters is not None:
-        params = decode(args.parameters)
-    elif args.count is not None:
-        params = {"count": args.count}
-    else:
-        entry = catalog[lookup(catalog, args.model, version)]
-        if "default_parameters" not in entry:
-            raise InvalidDefinition(f"{args.model} requires --parameters")
-        params = entry["default_parameters"]
-    return {
-        "schema_version": 1,
-        "name": args.name if args.name is not None else args.model,
-        "model": args.model,
-        "model_version": version,
-        "parameters": params,
-        "root_seed": args.seed if args.seed is not None else "42",
-        "replications": args.replications if args.replications is not None else 10,
-        "steps": args.steps if args.steps is not None else 16,
-    }
-
-
-def parser():
-    cli = argparse.ArgumentParser(prog="./lab experiment", description=__doc__)
-    commands = cli.add_subparsers(dest="command", required=True)
-    for action, help_text in [
-        ("models", "list registered model IDs, versions and defaults"),
-        ("validate", "check a definition and print reusable JSON"),
-        ("run", "stream one JSON Lines record per replication"),
-    ]:
-        command = commands.add_parser(action, help=help_text, allow_abbrev=False)
-        command.add_argument("--backend", choices=("native", "wasm"), default="native")
-        if action == "models":
-            continue
-        command.add_argument(
-            "file", type=Path, nargs="?", help="complete JSON definition"
-        )
-        direct = command.add_argument_group(
-            "direct definition (omit when using a file)"
-        )
-        direct.add_argument("--model", help="registered model ID")
-        direct.add_argument("--model-version", help="registered version (default 1)")
-        direct.add_argument("--name", help="experiment name (default model ID)")
-        params = direct.add_mutually_exclusive_group()
-        params.add_argument(
-            "--count", type=decimal, help="population for models with a count parameter"
-        )
-        params.add_argument(
-            "--parameters", metavar="JSON", help="model parameter object"
-        )
-        direct.add_argument("--seed", "--root-seed", help="root seed (default 42)")
-        direct.add_argument(
-            "--replications", type=decimal, help="batch size (default 10)"
-        )
-        direct.add_argument("--steps", type=decimal, help="steps per run (default 16)")
-        if action == "run":
-            command.add_argument(
-                "--replication", type=decimal, help="replay a zero-based ID"
-            )
-            command.add_argument("--start", type=decimal, help="first ID in a range")
-            command.add_argument(
-                "--limit", type=decimal, help="number of IDs in a range"
-            )
-            command.add_argument(
-                "--output", type=Path, help="JSONL path (default stdout)"
-            )
-    return cli
-
-
-def main(argv=None):
-    cli = parser()
-    args = cli.parse_args(argv)
-    try:
-        with open_runner(args.backend) as call:
-            catalog = registry(call)
-            if args.command == "models":
-                print(json.dumps(catalog, indent=2))
-                return 0
-            definition = definition_from(args, catalog)
-            experiment = Prepared(definition, call, catalog)
-            if args.command == "validate":
-                print(json.dumps(definition, indent=2, allow_nan=False))
-                return 0
-            ids = selection(
-                definition["replications"], args.replication, args.start, args.limit
-            )
-            path = args.output
-            if (
-                path is not None
-                and args.file
-                and path.exists()
-                and path.samefile(args.file)
-            ):
-                raise ValueError("output would overwrite the experiment file")
-            destination = (
-                nullcontext(sys.stdout)
-                if path is None or path == Path("-")
-                else path.open("w", encoding="utf-8")
-            )
-            failed = 0
-            with destination as out:
-                for replication in ids:
-                    row = experiment.one(replication)
-                    print(encode(row), file=out, flush=True)
-                    if row["status"] == "failed":
-                        failed += 1
-            if failed:
-                print(f"{failed} replication(s) failed", file=sys.stderr)
-                return 1
-            return 0
-    except (ValueError, RecursionError) as exc:
-        cli.error(str(exc))
-    except (OSError, RuntimeError) as exc:
-        print(f"experiment: {exc}", file=sys.stderr)
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

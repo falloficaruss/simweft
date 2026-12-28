@@ -1,0 +1,131 @@
+namespace simweft
+
+/// A case ID belongs to a configuration. Replication IDs restart at zero
+/// for every case so comparisons share the same random draws.
+pub struct SweepCase<C> { pub case_id: str, pub config: C }
+pub struct SweepResult<R> { pub case_id: str, pub result: ReplicationResult<R> }
+
+priv enum Cases<C> {
+    Named(Vec<SweepCase<C>>),
+    Grid { grid: SweepGrid<u64>, configure: fn(move SweepPoint<u64>) -> Option<C> },
+}
+
+pub struct Sweep<C> {
+    priv cases: Cases<C>,
+    priv root: u64,
+    priv replications: u64,
+    priv steps: u64,
+}
+
+priv fn valid_sweep(count: u64, replications: u64, steps: u64) -> bool {
+    count > 0 && replications > 0 && count <= std.u64.MAX / replications && steps <= std.u64.MAX / TICK
+}
+
+pub fn Sweep.new<C>(move cases: Vec<SweepCase<C>>, root_seed: u64, replications: u64,
+    steps: u64) -> Option<Sweep<C>> {
+    if !valid_sweep(cases.len(), replications, steps) { return .None }
+    let seen = Set.new<str>()
+    for item in cases {
+        if item.case_id.trim().is_empty() || !seen.insert_str_view(item.case_id) { return .None }
+    }
+    .Some(Sweep { cases: .Named(move cases), root: root_seed, replications, steps })
+}
+
+/// A deterministic configuration builder may reject a combination. Visit all
+/// points before the first simulation, without retaining the expanded grid.
+pub fn Sweep.grid<C>(move axes: Vec<SweepAxis<u64>>, configure: fn(move SweepPoint<u64>) -> Option<C>,
+    root_seed: u64, replications: u64, steps: u64) -> Option<Sweep<C>> {
+    let grid = SweepGrid.new(move axes, { n => "$n" })?
+    if !valid_sweep(grid.len(), replications, steps) { return .None }
+    for i in 0..grid.len() {
+        let point = grid.point(i)?
+        if configure(move point).is_none() { return .None }
+    }
+    .Some(Sweep { cases: .Grid { grid: move grid, configure }, root: root_seed, replications, steps })
+}
+
+pub fn Sweep.case_count<C>(s: Sweep<C>) -> u64 {
+    match s.cases {
+        .Named(items) => items.len(),
+        .Grid { grid, .. } => grid.len(),
+    }
+}
+
+pub fn Sweep.run_count<C>(s: Sweep<C>) -> u64 { s.case_count() * s.replications }
+
+pub fn Sweep.case_at<C: std.Clone>(s: Sweep<C>, index: u64) -> Option<SweepCase<C>> {
+    match s.cases {
+        .Named(items) => items.get_cloned(index),
+        .Grid { grid, configure } => {
+            let point = grid.point(index)?
+            let case_id = point.case_id.clone()
+            let config = configure(move point)?
+            .Some(SweepCase { case_id, config: move config })
+        }
+    }
+}
+
+priv fn case_experiment<C>(s: Sweep<C>, move config: C) -> Experiment<C> {
+    Experiment { config: move config, root: s.root, count: s.replications, duration: s.steps }
+}
+
+/// Reuse the single-configuration API for a selected case or range.
+pub fn Sweep.experiment<C: std.Clone>(s: Sweep<C>, case_id: str) -> Option<Experiment<C>> {
+    match s.cases {
+        .Named(items) => {
+            for item in items {
+                if item.case_id == case_id { return .Some(case_experiment(s, item.config.clone())) }
+            }
+            .None
+        }
+        .Grid { grid, configure } => {
+            let point = grid.point(grid.index_of(case_id)?)?
+            .Some(case_experiment(s, configure(move point)?))
+        }
+    }
+}
+
+/// Resolve a case by its stable ID. No other simulations need to run.
+pub fn Sweep.run_one<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>, case_id: str, id: u64,
+    create: fn(C, u64) -> Option<Simulation<T, M>>, project: fn(M, World<T>) -> R) -> Option<SweepResult<R>> {
+    if id >= s.replications { return .None }
+    let e = s.experiment(case_id)?
+    let result = e.run_one(id, create, project)?
+    .Some(SweepResult { case_id: case_id.clone(), result: move result })
+}
+
+// Walk cases in declaration or grid order, then the same ID range in each.
+pub fn Sweep.stream_range<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>, start: u64, count: u64,
+    create: fn(C, u64) -> Option<Simulation<T, M>>, project: fn(M, World<T>) -> R,
+    emit: SweepResult<R> -> ()) -> bool {
+    if start >= s.replications || count == 0 || count > s.replications - start { return false }
+    for i in 0..s.case_count() {
+        let .Some(item) = s.case_at(i) else { return false }
+        let e = case_experiment(s, move item.config)
+        for id in start..(start + count) {
+            let result = execute(e, descriptor(s.root, id), create, project)
+            emit(SweepResult { case_id: item.case_id.clone(), result: move result })
+        }
+    }
+    true
+}
+
+pub fn Sweep.stream<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>,
+    create: fn(C, u64) -> Option<Simulation<T, M>>, project: fn(M, World<T>) -> R,
+    emit: SweepResult<R> -> ()) {
+    let _ = s.stream_range(0, s.replications, create, project, emit)
+}
+
+pub fn Sweep.run<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>,
+    create: fn(C, u64) -> Option<Simulation<T, M>>, project: fn(M, World<T>) -> R) -> Vec<SweepResult<R>> {
+    let rows = Vec.new<SweepResult<R>>()
+    for i in 0..s.case_count() {
+        let .Some(item) = s.case_at(i) else { assert false; break }
+        let e = case_experiment(s, move item.config)
+        for id in 0..s.replications {
+            let result = execute(e, descriptor(s.root, id), create, project)
+            rows.push(SweepResult { case_id: item.case_id.clone(), result: move result })
+        }
+    }
+    rows
+}

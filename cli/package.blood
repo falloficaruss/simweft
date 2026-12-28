@@ -1,0 +1,10 @@
+Package {
+    name: "simweft-cli"
+    entry: "simweft_cli.main"
+    caps: [.Env, .Stdio, .Fs, .Process]
+    deps: [
+        Dep { name: "simweft", caps: [] },
+        Dep { name: "bridge", caps: [], allow_ffi: true },
+        Dep { name: "runner", caps: [], allow_ffi: true },
+    ]
+}

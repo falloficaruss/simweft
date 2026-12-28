@@ -1,6 +1,8 @@
 # Running independent replications
 
-Run these commands at the repository root after [setup](../../README.md#run-your-first-model). The experiment runner executes one simulation at a time. Every replication starts from a fresh world with the same parameters and its own seed. Only a successful run produces a final observation.
+The experiment runner executes one simulation at a time. Every replication starts from a fresh world with the same parameters and its own seed. Only a successful run produces a final observation.
+
+Run these commands at the repository root after [setup](../../README.md#build-from-source). In an [extracted archive](../../cli/RELEASE.md), run `mkdir -p .work` and replace `./lab` with `./bin/simweft`. Native commands need only the executable. WebAssembly commands also use Node.js 18+ and the bundled `libexec/simweft` files.
 
 ## Start with a saved experiment
 
@@ -72,7 +74,7 @@ The experiment name, model, parameters, order and total batch size never enter t
 
 ## Read output and failures
 
-Each line repeats the full definition and adds `replication_id`, `seed_algorithm`, `seed`, `completed_steps`, `status` and either `result` or `error`. Both seeds are decimal strings. Use a lossless JSON reader for large numeric IDs, counts and observations. The default destination is stdout. `--output` opens a file for replacement after validation. Diagnostics go to stderr.
+Each line repeats the full definition and adds `replication_id`, `seed_algorithm`, `seed`, `completed_steps`, `status` and either `result` or `error`. Both seeds are decimal strings. Use a lossless JSON reader for large numeric IDs, counts and observations. The default destination is stdout. `--output PATH` replaces a file after validating the definition and selection, and refuses to overwrite the input definition. `--output -` writes to stdout. Diagnostics go to stderr.
 
 The [queue model](../queue/desk.blood) serves one customer if possible, then draws zero, one or two arrivals. It rejects an arrival batch that exceeds capacity. To see partial failures, run
 
@@ -120,4 +122,4 @@ Use `e.run(create, project)` to collect an in-memory vector. Streaming retains o
 2. Add the model package to [the runner dependencies](../../runner/package.blood). In [registry.blood](../../runner/registry.blood), add a function like `queue` that calls `evaluate(request, params, mut w, validate, create, project)`. Add one `Entry` with a unique model ID and version. An optional `defaults` callback can write a typed example configuration for direct commands. Models without defaults require explicit parameters. The registry supplies both the catalog and dispatch for both targets.
 3. Add a versioned JSON file and check it with `./lab experiment validate FILE`. Run it with both backends and check a known result against a directly seeded simulation. Add a control for its rules to [the verification suite](../../tools/verify_experiments.py). Give changed rules or result semantics a new model version.
 
-Registration happens at build time. Experiment files select compiled models and contain no executable code. The current runner handles fixed configurations and serial execution. Parameter sweeps, statistical summaries and checkpoint restoration are separate work.
+Registration happens at build time. Run `./lab dist` to bundle the updated registry for both targets. The [registration test](../../tests/registration/) exercises a seventh adapter without changing the CLI. Experiment files select compiled models and contain no executable code. The current runner handles fixed configurations and serial execution. Parameter sweeps, statistical summaries and checkpoint restoration are separate work.

@@ -1,0 +1,68 @@
+namespace simweft_cli
+
+// Checked against simweft/package.blood by the build.
+priv const VERSION: str = "0.1.0"
+
+priv struct Problem { code: u8, message: str }
+
+priv fn invalid(move message: str) -> Problem { Problem { code: 2, message: move message } }
+priv fn runtime(move message: str) -> Problem { Problem { code: 1, message: move message } }
+
+priv fn emit(bytes: [u8]) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out_no_sigpipe(bytes) ?? fail runtime("failed to write stdout")
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.Malformed { .. } => fail invalid("invalid UTF-8 in $path"),
+        std.sys.IoError { .. } => fail runtime("cannot read $path"),
+    }
+}
+
+priv fn use_wasm(target: Backend) -> bool fails { Problem } {
+    if target.backend == "native" { return false }
+    if target.backend == "wasm" { return true }
+    fail invalid("--backend must be native or wasm")
+}
+
+priv fn trace(t: Trace) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let model: u32 = match t.model {
+        "wealth" => 0, "limited" => 1, "alliance" => 2, "intervention" => 3, "claims" => 4,
+        _ => fail invalid("unknown trace model '${t.model}'"),
+    }
+    let max: u64 = if model == 2 { 64 } else { 256 }
+    if t.count == 0 || t.count > max || t.steps > 64 {
+        fail invalid("require count 1..$max, steps 0..64")
+    }
+    let reverse: u32 = if t.reverse { 1 } else { 0 }
+    if use_wasm(t.target)? {
+        let request = "[[$model,\"${t.seed}\",${t.count},${t.steps},$reverse]]"
+        let output = wasm_trace(request)?
+        emit(output)?
+    } else {
+        let frames = bridge.trajectory(model, t.seed, t.count.to_u32(), t.steps.to_u32(), reverse)
+            ?? fail runtime("simulation failed")
+        emit(frames.view_of())?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    try {
+        let command = cli.parse_versioned<Command>("simweft", VERSION, std.os.args())?
+        match move command {
+            .Run(t) => trace(t)?,
+            .Compare { reference, candidate } => compare(reference, candidate)?,
+            .Experiment(s) => batches(.Fixed(move s))?,
+            .Sweep(s) => batches(.Sweep(move s))?,
+        }
+        0
+    } catch {
+        Problem { code, message } => {
+            std.sys.Stdio.eprintln(message)
+            code
+        }
+        usage => cli.report(move usage),
+    }
+}

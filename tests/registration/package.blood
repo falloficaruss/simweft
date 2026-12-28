@@ -1,0 +1,5 @@
+Package {
+    name: "inventory"
+    caps: []
+    deps: [Dep { name: "simweft", caps: [] }]
+}

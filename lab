@@ -13,7 +13,9 @@ Usage: ./lab COMMAND [OPTIONS]
 
   bootstrap          Fetch and verify local tools for Ubuntu 24.04 x86-64
   test               Type-check, lint and run native Blood and host tests
-  build              Build native and wasm32 lab modules
+  build              Build .work/bin/simweft, WASM companions and lab modules
+  dist               Package the Linux x86-64 CLI and checksums in .work/dist
+  verify-cli         Test the installed CLI, both backends and release archive
   verify             Test and compare full native/WASM trajectories
   browser            Compare native and headless Chromium via Playwright
   mesa               Compare the original four scenarios with local Mesa
@@ -26,9 +28,16 @@ Usage: ./lab COMMAND [OPTIONS]
   experiment run FILE | --model MODEL [OPTIONS]
                      Stream JSON Lines [--replication ID] [--backend native|wasm]
                      [--output PATH]. See ./lab experiment run --help
+  sweep run --model wealth --vary count=16,32,64
+                     Run a parameter grid, or supply an experiment and --vary
+  sweep create ...   Print a validated sweep file. Supply multiple experiments to pair them
+  sweep validate FILE | sweep list FILE
+                     Preview counts or list stable case IDs and parameters
+  sweep run FILE     Stream results [--case ID] [--replication ID] [--backend native|wasm]
   compare A B        Locate the first differing field in two JSONL traces
   bench              Run interleaved native benchmarks [--trials 9]
   bench-experiment   Compare replication streams with a manual loop [--trials 9]
+  bench-cli          Compare the standalone CLI with M2.1 [--backend native|wasm]
   profile            Time execution phases in an isolated build [--trials 9]
   scale              Run the synthetic scaling matrix [--help for workloads]
   compare-bench      Interleave M0, M1 and current releases [--trials 21]
@@ -45,19 +54,15 @@ shift || true
 case "$action" in
     help|--help|-h) usage; exit 0 ;;
     bootstrap) exec tools/bootstrap ;;
-    compare) exec python3 tools/verify.py compare "$@" ;;
-    experiment)
-        if [[ $# == 0 || ${1:-} == --help || ${1:-} == -h || ${2:-} == --help || ${2:-} == -h ]]; then
-            exec python3 tools/experiment.py "$@"
-        fi
-        ;;
-    test|build|verify|browser|mesa|run|bench|bench-experiment|profile|scale|compare-bench|all) ;;
+    run|experiment|sweep|compare|build|dist|verify-cli) ;;
+    test|verify|browser|mesa|bench|bench-experiment|bench-cli|profile|scale|compare-bench|all) ;;
     *) usage >&2; exit 2 ;;
 esac
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     case "$action" in
         profile|compare-bench) exec python3 tools/performance.py "$action" "$@" ;;
         bench-experiment) exec python3 tools/benchmark_experiments.py "$@" ;;
+        bench-cli) exec python3 tools/benchmark_cli.py "$@" ;;
         scale) exec python3 tools/scale.py "$@" ;;
     esac
 fi
@@ -75,14 +80,51 @@ unit_tests() {
     python3 -m unittest discover -s tools
 }
 
+wasm_module() {
+    blood build "$1" --release --emit cdylib --target wasm32-unknown-unknown -o ".work/$2.wasm"
+}
+
 modules() {
     blood build bridge --release --emit cdylib --emit-header .work/lab.h -o .work/lab.so
-    blood build bridge --release --emit cdylib --target wasm32-unknown-unknown -o .work/lab.wasm
+    wasm_module bridge lab
 }
 
 runner_modules() {
     blood build runner --release --emit cdylib --emit-header .work/runner.h -o .work/runner.so
-    blood build runner --release --emit cdylib --target wasm32-unknown-unknown -o .work/runner.wasm
+    wasm_module runner runner
+}
+
+build_cli() {
+    version=$(sed -nE 's/.*version:[[:space:]]*"([^"]+)".*/\1/p' simweft/package.blood)
+    mkdir -p .work/bin
+    blood build simweft_cli.main --release -o .work/bin/simweft
+    if [[ -z "$version" || $(.work/bin/simweft --version) != "$version" ]]; then
+        echo 'Update the CLI version to match simweft/package.blood.' >&2
+        exit 1
+    fi
+}
+
+companions() {
+    mkdir -p .work/libexec/simweft
+    cp .work/{lab,runner}.wasm tools/{wasm,module,experiment,experiment_node}.mjs .work/libexec/simweft/
+}
+
+build_companions() {
+    wasm_module bridge lab
+    wasm_module runner runner
+    companions
+}
+
+build_all() {
+    modules
+    runner_modules
+    build_cli
+    companions
+}
+
+verify_cli() {
+    bash tools/package_cli "$version"
+    python3 tools/verify_cli.py ".work/dist/simweft-$version-linux-x86_64.tar.gz"
 }
 
 mesa_verify() {
@@ -108,11 +150,16 @@ measure_experiments() {
 
 case "$action" in
     test) unit_tests ;;
-    build) modules; runner_modules ;;
+    build) build_all ;;
+    dist)
+        build_cli
+        build_companions
+        bash tools/package_cli "$version"
+        ;;
+    verify-cli) build_all; verify_cli ;;
     verify)
         unit_tests
-        modules
-        runner_modules
+        build_all
         python3 tools/verify.py verify
         python3 tools/verify_experiments.py
         ;;
@@ -127,10 +174,25 @@ case "$action" in
         "$interpreter" -B tools/browser.py
         ;;
     mesa) modules; mesa_verify ;;
-    run) modules >&2; python3 tools/verify.py run "$@" ;;
-    experiment) runner_modules >&2; python3 tools/experiment.py "$@" ;;
+    run|experiment|sweep|compare)
+        build_cli >&2
+        prev=
+        for arg in "$@"; do
+            if [[ $arg == --backend=wasm || ($prev == --backend && $arg == wasm) ]]; then
+                build_companions >&2
+                break
+            fi
+            prev=$arg
+        done
+        exec .work/bin/simweft "$action" "$@"
+        ;;
     bench) modules; measure "$@" ;;
     bench-experiment) modules; measure_experiments "$@" ;;
+    bench-cli)
+        build_cli
+        build_companions
+        python3 tools/benchmark_cli.py "$@"
+        ;;
     profile|compare-bench)
         modules
         blood build measure.main --release -o .work/measure
@@ -144,10 +206,10 @@ case "$action" in
         unit_tests
         blood test --engine vm --skip-tag host_perf --skip-tag host_id
         blood test --engine native --release --guard
-        modules
-        runner_modules
+        build_all
         mesa_verify
         python3 tools/verify_experiments.py
+        verify_cli
         measure "$@"
         measure_experiments "$@"
         ;;

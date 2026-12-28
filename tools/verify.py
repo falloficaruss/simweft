@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -277,58 +276,7 @@ def self_test(frames):
         raise AssertionError("divergence went unnoticed")
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("verify")
-    commands.add_parser("mesa")
-    run = commands.add_parser("run")
-    run.add_argument("model", choices=MODELS)
-    run.add_argument("--seed", type=int, default=42)
-    run.add_argument("--count", type=int, default=32)
-    run.add_argument("--steps", type=int, default=16)
-    run.add_argument("--reverse", action="store_true")
-    run.add_argument("--backend", choices=("native", "wasm"), default="native")
-    diff = commands.add_parser("compare")
-    diff.add_argument("files", nargs=2, type=Path)
-    args = parser.parse_args()
-    if args.command == "compare":
-        try:
-            pair = [
-                list(map(json.loads, p.read_bytes().splitlines())) for p in args.files
-            ]
-            for frames in pair:
-                if not frames:
-                    parser.error("an empty file is not a trajectory")
-                for i, frame in enumerate(frames):
-                    if (
-                        not isinstance(frame, dict)
-                        or not isinstance(frame.get("agents"), list)
-                        or not isinstance(frame.get("clock"), dict)
-                        or frame.get("clock", {}).get("step") != i
-                    ):
-                        parser.error(f"expected a Simweft snapshot at step {i}")
-            compare(*pair, "comparison")
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        except AssertionError as exc:
-            sys.exit(str(exc))
-        print("Trajectories match")
-    elif args.command == "run":
-        model = MODELS.index(args.model)
-        limit = maximum_count(model)
-        if (
-            not 0 <= args.seed <= MAX_SEED
-            or not 1 <= args.count <= limit
-            or not 0 <= args.steps <= 64
-        ):
-            parser.error(f"require u64 seed, count 1..{limit}, steps 0..64")
-        req = (model, args.seed, args.count, args.steps, args.reverse)
-        data = Native().run(*req) if args.backend == "native" else wasm(req)
-        sys.stdout.buffer.write(data)
-    else:
-        verify(args.command == "mesa")
-
-
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("control", choices=["verify", "mesa"])
+    verify(mesa=parser.parse_args().control == "mesa")

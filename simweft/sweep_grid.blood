@@ -1,0 +1,91 @@
+namespace simweft
+
+/// Values keep their declared order. Axes are sorted once by field name.
+pub struct SweepAxis<V> { pub name: str, pub values: Vec<V> }
+pub struct Assignment<V> { pub name: str, pub value: V }
+pub struct SweepPoint<V> { pub case_id: str, pub fields: Vec<Assignment<V>> }
+
+pub fn SweepPoint.get<V: std.Clone>(p: SweepPoint<V>, name: str) -> Option<V> {
+    for field in p.fields {
+        if field.name == name { return .Some(field.value.clone()) }
+    }
+    .None
+}
+
+/// The product stores only its axes and their strides. Labels must distinguish
+/// values within an axis. The CLI supplies its own lossless value encoding.
+pub struct SweepGrid<V> {
+    priv axes: Vec<SweepAxis<V>>,
+    priv strides: Vec<u64>,
+    priv count: u64,
+    priv labels: Vec<Vec<str>>,
+}
+
+pub fn SweepGrid.new<V>(move axes: Vec<SweepAxis<V>>, label: V -> str from {}) -> Option<SweepGrid<V>> {
+    if axes.is_empty() { return .None }
+    axes.sort_by { a, b => a.name.cmp(b.name) }
+    let count: u64 = 1
+    let strides = Vec.with_capacity<u64>(axes.len())
+    let labels = Vec.with_capacity<Vec<str>>(axes.len())
+    for i in 0..axes.len() {
+        let axis = axes[i]
+        if axis.name.trim().is_empty() || axis.values.is_empty() { return .None }
+        if i > 0 && axes[i - 1].name == axis.name { return .None }
+        let seen = Set.new<str>()
+        let parts = Vec.with_capacity<str>(axis.values.len())
+        for value in axis.values {
+            let part = component(label(value))
+            if !seen.insert_str_view(part) { return .None }
+            parts.push(move part)
+        }
+        labels.push(move parts)
+        count = count.checked_mul(axis.values.len()) ?? return .None
+    }
+    let stride = count
+    for axis in axes {
+        stride /= axis.values.len()
+        strides.push(stride)
+    }
+    .Some(SweepGrid { axes: move axes, strides, count, labels })
+}
+
+pub fn SweepGrid.len<V>(g: SweepGrid<V>) -> u64 { g.count }
+
+// Escape the delimiters so even labels containing "," or "=" have unique IDs.
+priv fn component(s: str) -> str {
+    s.replace("%", "%25").replace(",", "%2C").replace("=", "%3D")
+}
+
+/// Resolve an address by searching each axis, without enumerating the product.
+pub fn SweepGrid.index_of<V>(g: SweepGrid<V>, case_id: str) -> Option<u64> {
+    let parts = case_id.split(",")
+    if parts.len() != g.axes.len() { return .None }
+    let index: u64 = 0
+    for i in 0..parts.len() {
+        let pair = std.text.split_once(parts[i], "=") ?? return .None
+        if pair.before != component(g.axes[i].name) { return .None }
+        let position: Option<u64> = .None
+        for j in 0..g.labels[i].len() {
+            if pair.after == g.labels[i][j] { position = .Some(j); break }
+        }
+        index += position? * g.strides[i]
+    }
+    .Some(index)
+}
+
+pub fn SweepGrid.point<V: std.Clone>(g: SweepGrid<V>, index: u64) -> Option<SweepPoint<V>> {
+    if index >= g.count { return .None }
+    let fields = Vec.with_capacity<Assignment<V>>(g.axes.len())
+    let case_id = ""
+    for i in 0..g.axes.len() {
+        let axis = g.axes[i]
+        let position = (index / g.strides[i]) % axis.values.len()
+        let value = axis.values[position]
+        if i > 0 { case_id.push(",") }
+        case_id.push(component(axis.name))
+        case_id.push("=")
+        case_id.push(g.labels[i][position])
+        fields.push(Assignment { name: axis.name.clone(), value: value.clone() })
+    }
+    .Some(SweepPoint { case_id, fields })
+}

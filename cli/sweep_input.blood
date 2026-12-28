@@ -1,0 +1,78 @@
+namespace simweft_cli
+
+// Normalize shortcuts into the same reusable file that "sweep create" prints.
+priv fn sweep_source(s: SweepInput, catalog: Vec<Model>) -> std.json.Value
+    needs { std.sys.Fs } fails { Problem } {
+    if !s.files.is_empty() { reject_overrides(s.options)? }
+    if s.files.len() > 1 {
+        if !s.vary.is_empty() { fail invalid("use --vary with one experiment at a time") }
+        return paired_files(s.files, catalog)?
+    }
+    if s.vary.is_empty() {
+        if s.files.is_empty() { fail invalid("provide a sweep file or try --model wealth --vary count=16,32,64") }
+        let spec = parse_json(read_text(s.files[0])?)?
+        if spec.get_view("parameters").is_some() {
+            fail invalid("add --vary to an experiment, or supply multiple experiments to compare")
+        }
+        return spec
+    }
+    let base = if s.files.is_empty() { direct_base(s.options, catalog, true)? }
+        else { parse_json(read_text(s.files[0])?)? }
+    let _ = prepare(base, catalog)?
+    varied(base, s.vary)?
+}
+
+priv fn varied(base: std.json.Value, variations: Vec<str>) -> std.json.Value fails { Problem } {
+    let axes = std.json.object()
+    let seen = Set.new<str>()
+    for arg in variations {
+        let pair = std.text.split_once(arg, "=") ?? fail invalid("expected --vary FIELD=VALUE,VALUE")
+        let key = pair.before.trim()
+        if key.is_empty() || !seen.insert_str_view(key) { fail invalid("empty or duplicate --vary field '$key'") }
+        let values = parse_json("[${pair.after}]") ?? fail invalid("expected comma-separated JSON values for --vary $key")
+        if values.len() == 0 { fail invalid("provide values for --vary $key") }
+        axes.push(key, values)
+    }
+    let params = base.get_view("parameters") ?? fail invalid("missing parameters")
+    if params is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !seen.contains(keys[i]) { axes.push(keys[i], .List { items: std.buf.one(values[i].clone()) }) }
+        }
+    }
+    let result = std.json.object()
+    for key in ["schema_version", "name", "model", "model_version", "root_seed", "replications", "steps"] {
+        result.push(key, base.get_view(key) ?? fail invalid("missing $key"))
+    }
+    result.push("grid", axes.finish())
+    result.finish()
+}
+
+priv fn paired_files(paths: Vec<str>, catalog: Vec<Model>) -> std.json.Value
+    needs { std.sys.Fs } fails { Problem } {
+    let result = std.json.object()
+    let cases = std.buf.new<std.json.Value>()
+    let first: Option<Job> = .None
+    for path in paths {
+        let spec = parse_json(read_text(path)?)?
+        let job = prepare(spec, catalog)?
+        if first is .Some(base) {
+            if job.root != base.root { fail invalid("mismatched root_seed in $path") }
+            if job.replications != base.replications { fail invalid("mismatched replications in $path") }
+            if job.steps != base.steps { fail invalid("mismatched steps in $path") }
+        } else {
+            first = .Some(move job)
+            for key in ["schema_version", "root_seed", "replications", "steps"] {
+                result.push(key, spec.get_view(key) ?? fail invalid("missing $key"))
+            }
+        }
+        let item = std.json.object()
+        item.push("case_id", spec.get_view("name") ?? fail invalid("missing experiment name"))
+        for key in ["model", "model_version", "parameters"] {
+            item.push(key, spec.get_view(key) ?? fail invalid("missing $key"))
+        }
+        cases.push(item.finish())
+    }
+    result.push("name", .Str { value: "comparison" })
+    result.push("cases", .List { items: move cases })
+    result.finish()
+}

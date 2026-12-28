@@ -1,0 +1,123 @@
+namespace simweft_cli
+
+@derive(cli.Command)
+@cli.Command(about: "Run reproducible agent-based simulations and compare their trajectories.")
+priv enum Command {
+    @cli.Command(help: "Print the initial snapshot and each completed step as JSON Lines")
+    Run(Trace),
+    @cli.Command(help: "Inspect registered models, validate settings or run replications")
+    Experiment(Study),
+    @cli.Command(help: "Compare named cases or vary parameters across a grid")
+    Sweep(Sweeps),
+    @cli.Command(help: "Find the first differing field in two JSON Lines traces")
+    Compare {
+        @cli.Command(positional: true)
+        reference: str,
+        @cli.Command(positional: true)
+        candidate: str,
+    },
+}
+
+@derive(cli.Command)
+priv struct Backend {
+    @cli.Command(default: "native", help: "Use native or wasm (requires Node.js 18+)")
+    backend: str,
+}
+
+@derive(cli.Command)
+priv struct Trace {
+    @cli.Command(positional: true, help: "wealth, limited, intervention, alliance or claims")
+    model: str,
+    @cli.Command(default: "42", help: "Unsigned 64-bit simulation seed")
+    seed: u64,
+    @cli.Command(default: "32", help: "Population, up to 64 for alliance or 256 otherwise")
+    count: u64,
+    @cli.Command(default: "16", help: "Number of steps, 0 through 64")
+    steps: u64,
+    @cli.Command(help: "Reverse physical storage before each step")
+    reverse: bool,
+    target: Backend,
+}
+
+@derive(cli.Command)
+priv enum Study {
+    @cli.Command(help: "List registered model IDs, versions and defaults")
+    Models(Backend),
+    @cli.Command(help: "Check settings and print reusable JSON")
+    Validate(Settings),
+    @cli.Command(help: "Stream one JSON Lines record per replication")
+    Run(Settings, Selection),
+}
+
+@derive(cli.Command)
+priv struct Settings {
+    @cli.Command(positional: true, help: "Complete JSON definition, or omit and supply --model")
+    file: Option<str>,
+    options: Direct,
+}
+
+@derive(cli.Command)
+priv struct Direct {
+    @cli.Command(help: "Registered model ID")
+    model: Option<str>,
+    @cli.Command(help: "Registered version (default 1)")
+    model_version: Option<str>,
+    @cli.Command(help: "Experiment name (default model ID)")
+    name: Option<str>,
+    @cli.Command(help: "Complete model parameter object in JSON", conflicts: "count")
+    parameters: Option<str>,
+    @cli.Command(help: "Population for models with a count parameter")
+    count: Option<str>,
+    @cli.Command(alias: "root-seed", help: "Root seed (default 42)")
+    seed: Option<str>,
+    @cli.Command(help: "Batch size (default 10)")
+    replications: Option<str>,
+    @cli.Command(help: "Steps per run (default 16)")
+    steps: Option<str>,
+    target: Backend,
+}
+
+@derive(cli.Command)
+priv struct Selection {
+    @cli.Command(help: "Replay one zero-based ID")
+    replication: Option<str>,
+    @cli.Command(help: "First ID in a range")
+    start: Option<str>,
+    @cli.Command(help: "Number of IDs in the range")
+    limit: Option<str>,
+    @cli.Command(help: "JSON Lines destination (default stdout)")
+    output: Option<str>,
+}
+
+@derive(cli.Command)
+priv enum Sweeps {
+    @cli.Command(help: "Print reusable sweep JSON from --vary or multiple experiment files")
+    Create(SweepInput, SaveSweep),
+    @cli.Command(help: "Check every case and print the number of simulations")
+    Validate(SweepInput),
+    @cli.Command(help: "List case IDs and resolved parameters as JSON Lines")
+    List(SweepInput),
+    @cli.Command(help: "Run a sweep. Try --model wealth --vary count=16,32,64")
+    Run(SweepInput, CaseFilter, Selection),
+}
+
+@derive(cli.Command)
+priv struct SaveSweep {
+    @cli.Command(help: "Save reusable JSON at this path (default stdout)")
+    output: Option<str>,
+}
+
+@derive(cli.Command)
+priv struct SweepInput {
+    @cli.Command(positional: true, help: "Sweep file, one experiment with --vary, or experiments to pair")
+    files: Vec<str>,
+    @cli.Command(help: "Parameter and values, e.g. count=16,32,64. Repeat for more axes")
+    vary: Vec<str>,
+    options: Direct,
+}
+
+@derive(cli.Command)
+priv struct CaseFilter {
+    @cli.Command(help: "Run just this ID from sweep list")
+    case: Option<str>,
+}

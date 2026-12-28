@@ -1,0 +1,162 @@
+namespace simweft_cli
+
+priv const REPLY_LIMIT: u64 = 1024 * 1024
+
+priv fn native_request(job: Job, id: u64) -> Result<str, Problem> {
+    let .Some(reply) = runner.request(job.index, job.root, job.replications, job.steps, id, job.params)
+        else { return .Err(runtime("invalid runner request")) }
+    if reply.len() > REPLY_LIMIT { return .Err(runtime("reply exceeds 1 MiB")) }
+    .Ok(reply)
+}
+
+priv enum Batch { Fixed(Study), Sweep(Sweeps) }
+
+priv fn batches(batch: Batch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Problem } {
+    let wasm = match batch {
+        .Fixed(.Models(target)) => use_wasm(target)?,
+        .Fixed(.Validate(settings)) => use_wasm(settings.options.target)?,
+        .Fixed(.Run(settings, _)) => use_wasm(settings.options.target)?,
+        .Sweep(.Create(s, _)) => use_wasm(s.options.target)?,
+        .Sweep(.Validate(s)) => use_wasm(s.options.target)?,
+        .Sweep(.List(s)) => use_wasm(s.options.target)?,
+        .Sweep(.Run(s, _, _)) => use_wasm(s.options.target)?,
+    }
+    if !wasm {
+        drive(batch, runner.catalog(), native_request)?
+        return
+    }
+    let child = node("experiment_node.mjs", "runner.wasm")?
+    let result = try {
+        let catalog = exchange(mut child, "[]\n")?
+        drive(batch, catalog, { job, id => wasm_request(mut child, job, id) })?
+    }
+    let status = child.close_exit() ?? fail runtime("could not close WASM runner")
+    result?
+    if status != .Code(0) { fail runtime("WASM runner failed") }
+}
+
+priv fn pretty_json(v: std.json.Value) -> str {
+    let options = std.json.PrettyOptions { escape_non_ascii: true }
+    // PrettyOptions escapes non-ASCII text but leaves DEL literal.
+    let pretty = std.json.encode_pretty_with(v, options)
+    let escaped = pretty.replace(std.text.from_scalar(127), "\\u007f")
+    escaped.push("\n")
+    escaped
+}
+
+priv fn print_json(v: std.json.Value) needs { std.sys.Stdio } fails { Problem } {
+    emit(pretty_json(v))?
+}
+
+priv fn drive(batch: Batch, text: str, send: (Job, u64) -> Result<str, Problem> from {})
+    needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let catalog = std.json.decode<Vec<Model>>(text) ?? fail runtime("invalid model registry")
+    for i in 0..catalog.len() {
+        for j in 0..i {
+            if catalog[i].model == catalog[j].model && catalog[i].model_version == catalog[j].model_version {
+                fail runtime("duplicate model and version in the Blood registry")
+            }
+        }
+    }
+    match batch {
+        .Sweep(s) => sweep(s, catalog, send)?,
+        .Fixed(.Models(_)) => print_json(parse_json(text)?)?,
+        .Fixed(.Validate(settings)) => {
+            let spec = definition(settings, catalog)?
+            let job = prepare(spec, catalog)?
+            check_parameters(job, send(job, std.u64.MAX)?)?
+            print_json(spec)?
+        }
+        .Fixed(.Run(settings, options)) => {
+            let spec = definition(settings, catalog)?
+            let job = prepare(spec, catalog)?
+            let ids = selection(options, job.replications)?
+            check_parameters(job, send(job, std.u64.MAX)?)?
+            let inputs = Vec.new<str>()
+            if settings.file is .Some(path) { inputs.push(path.clone()) }
+            let dest = open_output(inputs, options.output)?
+            defer close_output(move dest)?
+            let failed = write_batch(spec, job, ids, send, dest)?
+            if failed > 0 { fail runtime("$failed replication(s) failed") }
+        }
+    }
+}
+
+priv fn write_batch(spec: std.json.Value, job: Job, ids: Range,
+    send: (Job, u64) -> Result<str, Problem> from {}, dest: Option<std.os.Fd>) -> u64
+    needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let failed: u64 = 0
+    let line = std.bytes.Bytes.new()
+    for id in ids.start..ids.end {
+        let raw = send(job, id)?
+        line.clear()
+        if !record(spec, id, raw, mut line)? { failed += 1 }
+        write_output(dest, line.view_of())?
+    }
+    failed
+}
+
+priv fn write_output(dest: Option<std.os.Fd>, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    if dest is .Some(fd) {
+        std.sys.Fs.write_all(fd, data) ?? fail runtime("failed to write experiment output")
+    } else {
+        emit(data)?
+    }
+}
+
+// MAX cannot be an ID in any valid batch. The validation request returns
+// the typed configuration, catching unrecognised fields ignored by a decoder.
+priv fn check_parameters(job: Job, text: str) fails { Problem } {
+    let reply = std.json.Value.parse(text) ?? fail runtime("invalid validation reply")
+    if reply.get_view("invalid") is .Some(message) {
+        fail invalid(message.as_str() ?? "invalid experiment settings")
+    }
+    let params = reply.get_view("parameters") ?? fail runtime("missing decoded parameters")
+    if canonical(params) != job.params { fail invalid("parameters contain unknown or altered fields") }
+}
+
+priv fn fields(mut out: std.json.ObjectBuilder, object: std.json.Value) {
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(keys.get(i), values.get(i)) }
+    }
+}
+
+priv fn record(spec: std.json.Value, id: u64, text: str, mut line: std.bytes.Bytes) -> bool fails { Problem } {
+    let row = std.json.Value.parse(text) ?? fail runtime("invalid response for replication $id")
+    let actual = row.get_view("replication_id") ?? fail runtime("missing replication ID")
+    if actual.as_u64() != .Some(id) { fail runtime("wrong response for replication $id") }
+    let status = row.get_view("status") ?? fail runtime("missing replication status")
+    let out = std.json.object()
+    fields(mut out, spec)
+    fields(mut out, row)
+    encode_value(mut line, out.finish())
+    line.push_byte(10)
+    status.as_str() == .Some("ok")
+}
+
+// Compare the opened destination with the resolved input before truncation.
+// Either path may be a symlink. Non-regular outputs may be pipes or devices.
+priv fn open_output(inputs: Vec<str>, output: Option<str>) -> Option<std.os.Fd>
+    needs { std.sys.Fs } fails { Problem } {
+    let .Some(path) = output else { return .None }
+    if path == "-" { return .None }
+    let fd = std.sys.Fs.open(path, .Append) ?? fail runtime("cannot open $path for writing")
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let dst = std.sys.Fs.stat_fd(fd) ?? fail runtime("cannot inspect $path")
+    for file in inputs {
+        let src = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) ?? fail runtime("cannot inspect $file")
+        if src.dev == dst.dev && src.inode == dst.inode && src.inode_hi == dst.inode_hi {
+            fail invalid("output would overwrite the experiment file")
+        }
+    }
+    if dst.kind == .File {
+        std.sys.Fs.truncate(fd, 0) ?? fail runtime("cannot replace $path")
+    }
+    .Some(move fd)
+}
+
+priv fn close_output(move output: Option<std.os.Fd>) needs { std.sys.Fs } fails { Problem } {
+    if move output is .Some(fd) {
+        std.sys.Fs.close(move fd) ?? fail runtime("failed to close experiment output")
+    }
+}

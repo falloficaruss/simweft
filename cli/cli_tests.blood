@@ -1,0 +1,83 @@
+namespace simweft_cli
+
+test "trace defaults and experiment flags use different seed meanings" {
+    let .Run(t) = cli.parse<Command>(["run", "wealth"])? else { assert false; return }
+    assert t.seed == 42 && t.steps == 16 && t.count == 32 && !t.reverse
+    assert !use_wasm(t.target)?
+    let args: Vec<str> = ["experiment", "run", "--model", "wealth", "--root-seed", "18446744073709551615",
+        "--backend", "wasm", "--replication", "17", "--replications", "100"]
+    let .Experiment(.Run(s, options)) = cli.parse<Command>(args)? else { assert false; return }
+    assert use_wasm(s.options.target)?
+    let pick = selection(options, 100)?
+    assert pick.start == 17 && pick.end == 18
+    assert optional_number(s.options.seed, "root", 0)? == std.u64.MAX
+}
+
+test "a file fixes all scientific settings" {
+    for flag in ["--model", "--model-version", "--seed", "--parameters", "--count",
+                 "--name", "--steps", "--replications"] {
+        let args: Vec<str> = ["experiment", "validate", "pilot.json", flag.clone(), "0"]
+        let .Experiment(.Validate(s)) = cli.parse<Command>(args)? else { assert false; return }
+        let result = try file_source(s)
+        let .Err(error) = result else { assert false; return }
+        assert error.code == 2 && error.message.contains("overrides")
+    }
+}
+
+test "the selected registry version supplies the default parameters" {
+    let models = std.json.decode<Vec<Model>>("[{\"model\":\"custom\",\"model_version\":\"1\"},{\"model\":\"custom\",\"model_version\":\"2\",\"default_parameters\":{\"stock\":5}}]")?
+    let args: Vec<str> = ["experiment", "validate", "--model", "custom"]
+    let .Experiment(.Validate(first)) = cli.parse<Command>(args)? else { assert false; return }
+    let result = try direct(first.options, models)
+    let .Err(error) = result else { assert false; return }
+    assert error.code == 2 && error.message.contains("--parameters")
+    args.push("--model-version")
+    args.push("2")
+    let .Experiment(.Validate(second)) = cli.parse<Command>(args)? else { assert false; return }
+    let v = direct(second.options, models)?
+    let job = prepare(v, models)?
+    assert job.index == 1 && job.params == "{\"stock\":5}"
+    assert job.root == 42 && job.replications == 10 && job.steps == 16
+}
+
+test "the final valid replication ID does not overflow its range" {
+    let s = Selection { start: .Some("18446744073709551614"), limit: .Some("1"),
+        replication: .None, output: .None }
+    let ids = selection(s, std.u64.MAX)?
+    assert ids.start == std.u64.MAX - 1 && ids.end == std.u64.MAX
+    s.limit = .Some("2")
+    let overflow = try selection(s, std.u64.MAX)
+    assert overflow is .Err(_)
+    s.limit = .None
+    s.replication = .Some("0")
+    let conflicting = try selection(s, std.u64.MAX)
+    assert conflicting is .Err(_)
+}
+
+test "strict JSON and decimal inputs reject coercions before execution" {
+    for bad in ["", "00", "+1", "-1", " 42", "1.0", "1e2", "18446744073709551616"] {
+        let result = try decimal(bad, "seed")
+        assert result is .Err(_)
+    }
+    for bad in ["{\"p\":{\"x\":1,\"\\u0078\":2}}", "NaN", "1e999", "\"\\uD800\"", "{} {}"] {
+        let result = try parse_json(bad)
+        assert result is .Err(_)
+    }
+    let v = parse_json("{\"name\":\"\\u00a0\"}")?
+    let blank = try string_field(v, "name")
+    assert blank is .Err(_)
+}
+
+test "canonical output sorts nested fields, escapes Unicode and preserves integers" {
+    let v = parse_json("{\"z\":18446744073709551615,\"a\":[{\"z\":false,\"b\":\"é🌊\\u007f\"}]}")?
+    assert canonical(v) == "{\"a\":[{\"b\":\"\\u00e9\\ud83c\\udf0a\\u007f\",\"z\":false}],\"z\":18446744073709551615}"
+}
+
+test "comparison follows reference order and pinpoints array differences above 2^53" {
+    let a = parse_json("{\"agents\":[{\"id\":9007199254740992}],\"seed\":5}")?
+    let b = parse_json("{\"seed\":5,\"agents\":[{\"id\":9007199254740992}]}")?
+    let c = parse_json("{\"seed\":6,\"agents\":[{\"id\":9007199254740993}]}")?
+    assert difference(a, b).is_none()
+    assert difference(a, c) == .Some(".agents[0].id expected 9007199254740992, got 9007199254740993")
+    assert difference(b, c) == .Some(".seed expected 5, got 6")
+}

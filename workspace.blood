@@ -1,4 +1,4 @@
 Workspace {
-    members: ["simweft", "models", "examples/claims", "examples/queue", "harness", "runner", "benchmarks", "benchmarks/replications"]
+    members: ["simweft", "models", "examples/claims", "examples/queue", "harness", "runner", "cli", "benchmarks", "benchmarks/replications"]
     toolchain: "0.0.25"
 }

@@ -78,15 +78,13 @@ priv fn evaluate<C: std.Json, T: std.Copy, M, R: std.Json>(
     }
 }
 
-priv fn write(w: std.json.Writer, mut out: [u8]) -> u32 {
-    let src = w.view_of()
+priv fn write(src: [u8], mut out: [u8]) -> u32 {
     if src.len() > out.len() { return 0 }
     for i in 0..src.len() { out[i] = src[i] }
     src.len().to_u32()
 }
 
-@export("experiment_models")
-pub fn experiment_models(mut out: [u8]) -> u32 {
+pub fn catalog() -> str {
     let w = std.json.Writer.new()
     w.begin_array()
     for entry in registry() {
@@ -100,17 +98,27 @@ pub fn experiment_models(mut out: [u8]) -> u32 {
         w.end_object()
     }
     w.end_array()
-    write(w, mut out)
+    w.finish()
 }
 
-@export("experiment")
-pub fn experiment(index: u32, root: u64, count: u64, steps: u64, id: u64, params: [u8], mut out: [u8]) -> u32 {
+pub fn request(index: u32, root: u64, count: u64, steps: u64, id: u64, params: [u8]) -> Option<str> {
     let entries = registry()
-    if index.to_u64() >= entries.len() { return 0 }
+    if index.to_u64() >= entries.len() { return .None }
     let run = entries[index.to_u64()].run
     let w = std.json.Writer.new()
     w.begin_object()
     run(Request { root, count, steps, id }, params, mut w)
     w.end_object()
-    write(w, mut out)
+    .Some(w.finish())
+}
+
+@export("experiment_models")
+pub fn experiment_models(mut out: [u8]) -> u32 {
+    write(catalog(), mut out)
+}
+
+@export("experiment")
+pub fn experiment(index: u32, root: u64, count: u64, steps: u64, id: u64, params: [u8], mut out: [u8]) -> u32 {
+    let reply = request(index, root, count, steps, id, params) ?? return 0
+    write(reply, mut out)
 }

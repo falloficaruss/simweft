@@ -1,0 +1,122 @@
+namespace simweft
+
+priv fn combine(move p: SweepPoint<u64>) -> Option<u64> {
+    .Some(10 * p.get("a")? + p.get("b")?)
+}
+
+priv fn axes() -> Vec<SweepAxis<u64>> {
+    [SweepAxis { name: "b", values: [5, 4, 3] }, SweepAxis { name: "a", values: [1, 2] }]
+}
+
+test "grid axes sort by name, values keep their order and paired IDs reproduce experiments" {
+    let .Some(s) = Sweep.grid(axes(), combine, 42, 4, 2) else { assert false; return }
+    assert s.case_count() == 6 && s.run_count() == 24
+    let expected: Vec<u64> = [15, 14, 13, 25, 24, 23]
+    let rows = s.run(trial, final_count)
+    assert rows.len() == 24 && s.case_at(6).is_none()
+    for i in 0..6 {
+        let .Some(c) = s.case_at(i) else { assert false; return }
+        assert c.config == expected[i]
+        let .Some(e) = Experiment.new(c.config, 42, 4, 2) else { assert false; return }
+        for id in 0..4 {
+            let .Some(r) = e.run_one(id, trial, final_count) else { assert false; return }
+            let row = rows[4 * i + id]
+            assert row.case_id == c.case_id && row.result.replication == r.replication
+            assert row.result.outcome == r.outcome && row.result.completed_steps == 2
+        }
+    }
+    let .Some(one) = s.run_one("a=2,b=4", 3, trial, final_count) else { assert false; return }
+    assert one.result.outcome == .Ok(26) && one.result.replication.id == 3
+    assert s.run_one("a=7,b=4", 0, trial, final_count).is_none()
+    assert s.run_one("a=1,b=5", 4, trial, final_count).is_none()
+    let n: u64 = 0
+    assert s.stream_range(1, 2, trial, final_count, { row =>
+        let saved = rows[(n / 2) * 4 + n % 2 + 1]
+        assert saved.case_id == row.case_id && saved.result.replication == row.result.replication
+        assert saved.result.outcome == row.result.outcome
+        n += 1
+    })
+    assert n == 12
+    assert !s.stream_range(3, 2, trial, final_count, { _ => assert false })
+    assert !s.stream_range(0, 0, trial, final_count, { _ => assert false })
+}
+
+test "a named sweep supports owned configurations and observations" {
+    let cases: Vec<SweepCase<Vec<u64>>> = [
+        SweepCase { case_id: "west", config: [9] }, SweepCase { case_id: "east", config: [10] },
+    ]
+    let .Some(s) = Sweep.new(move cases, 3, 2, 0) else { assert false; return }
+    let rows = s.run(tagged_trial, tagged_result)
+    let seen: u64 = 0
+    s.stream(tagged_trial, tagged_result, { r =>
+        let .Ok(item) = r.result.outcome else { assert false; return }
+        assert item[0] == 9 + seen / 2 && item[1] == replication_seed(3, seen % 2)
+        assert r.case_id == rows[seen].case_id
+        seen += 1
+    })
+    assert seen == 4
+}
+
+test "sweep failures preserve subsequent IDs and cases" {
+    let cases: Vec<SweepCase<u64>> = [SweepCase { case_id: "one", config: 0u64 }, SweepCase { case_id: "two", config: 0u64 }]
+    let .Some(s) = Sweep.new(move cases, 7, 8, 3) else { assert false; return }
+    let rows = s.run(unreliable, require_complete)
+    for i in 0..8 {
+        assert rows[i].result.outcome == rows[i + 8].result.outcome
+        assert rows[i].result.replication == rows[i + 8].result.replication
+    }
+    assert rows[0].result.outcome == .Err(.Initialization)
+    assert rows[1].result.outcome == .Err(.Simulation(.StepRejected))
+    assert rows[15].result.outcome == .Ok(3)
+}
+
+test "invalid cases, axes, configuration projections and count overflow fail before execution" {
+    let first = SweepCase { case_id: "a", config: 1u64 }
+    assert Sweep.new<u64>([], 1, 1, 0).is_none()
+    assert Sweep.new<u64>([first.clone(), first.clone()], 1, 1, 0).is_none()
+    assert Sweep.new<u64>([SweepCase { case_id: " ", config: 1u64 }], 1, 1, 0).is_none()
+    assert Sweep.new<u64>([first.clone()], 1, 0, 0).is_none()
+    assert Sweep.new<u64>([first.clone()], 1, 1, std.u64.MAX).is_none()
+    assert Sweep.grid([], combine, 1, 1, 0).is_none()
+    assert Sweep.grid(axes(), combine, 1, std.u64.MAX, 0).is_none()
+    let grid = axes()
+    grid[0].values.clear()
+    assert Sweep.grid(grid.clone(), combine, 1, 1, 0).is_none()
+    grid[0].values = [3, 3]
+    assert Sweep.grid(grid.clone(), combine, 1, 1, 0).is_none()
+    grid[0].values = [3]
+    grid[0].name = "a"
+    assert Sweep.grid(grid.clone(), combine, 1, 1, 0).is_none()
+    grid[0].name = "missing"
+    assert Sweep.grid(move grid, combine, 1, 1, 0).is_none()
+    let many = Vec.new<SweepAxis<u64>>()
+    for i in 0u64..64 { many.push(SweepAxis { name: "axis$i", values: [0, 1] }) }
+    assert Sweep.grid(move many, combine, 1, 1, 0).is_none()
+}
+
+test "grid addresses are unambiguous and independent of axis order, values and batch size" {
+    let names: Vec<SweepAxis<str>> = [
+        SweepAxis { name: "x,y", values: ["a,b", "a%2Cb", "a=b"] },
+        SweepAxis { name: "n", values: ["1"] },
+    ]
+    let .Some(grid) = SweepGrid.new(move names, { value => value.clone() }) else { assert false; return }
+    assert grid.index_of("n=1,x%2Cy=a%2Cb") == .Some(0)
+    assert grid.index_of("n=1,x%2Cy=a%252Cb") == .Some(1)
+    assert grid.index_of("n=1,x%2Cy=a%3Db") == .Some(2)
+    for i in 0..grid.len() {
+        let .Some(p) = grid.point(i) else { assert false; return }
+        assert grid.index_of(p.case_id) == .Some(i)
+    }
+    let .Some(s) = Sweep.grid(axes(), combine, 42, 4, 2) else { assert false; return }
+    let extended: Vec<SweepAxis<u64>> = [
+        SweepAxis { name: "a", values: [2, 3, 1] },
+        SweepAxis { name: "b", values: [4, 3, 5, 6] },
+    ]
+    let .Some(other) = Sweep.grid(move extended, combine, 42, 12, 2) else { assert false; return }
+    for i in 0..s.case_count() {
+        let .Some(c) = s.case_at(i) else { assert false; return }
+        let .Some(a) = s.run_one(c.case_id, 3, trial, final_count) else { assert false; return }
+        let .Some(b) = other.run_one(c.case_id, 3, trial, final_count) else { assert false; return }
+        assert a.result.replication == b.result.replication && a.result.outcome == b.result.outcome
+    }
+}

@@ -130,7 +130,7 @@ priv fn signal_probe() -> bool {
 /// retired ID and the rejection-sampling vector on both compiled targets.
 @export("probe_edges")
 pub fn probe_edges() -> u64 {
-    if !grid_probe() || !group_probe() || !sparse_probe() || !signal_probe() { return 0 }
+    if !grid_probe() || !group_probe() || !sparse_probe() || !signal_probe() || !sweep_probe() { return 0 }
     let w = simweft.World.new<u64>(42)
     let other = simweft.World.new<u64>(42)
     let foreign = other.add(0)
@@ -159,4 +159,34 @@ pub fn probe_edges() -> u64 {
     if samples.items().len != 1 || samples.items()[0] != 102 { return 0 }
     if right.read(sim.world) != .Some(40) || replacement.read(sim.world) != .Some(50) { return 0 }
     vector
+}
+
+priv fn sweep_start(move point: simweft.SweepPoint<u64>) -> Option<u64> {
+    .Some(point.get("base")? + point.get("extra")?)
+}
+
+priv fn sweep_create(start: u64, seed: u64) -> Option<simweft.Simulation<u64, u64>> {
+    .Some(simweft.Simulation.new(simweft.World.new<u64>(seed), start, tick))
+}
+
+priv fn sweep_value(count: u64, w: simweft.World<u64>) -> u64 { count }
+
+// The CLI expands grids on the host. Also compile the typed API for wasm32
+// and exercise it directly in both Node and the Chromium control.
+priv fn sweep_probe() -> bool {
+    let axes: Vec<simweft.SweepAxis<u64>> = [
+        simweft.SweepAxis { name: "extra", values: [1, 2] },
+        simweft.SweepAxis { name: "base", values: [10, 20] },
+    ]
+    let s = simweft.Sweep.grid(move axes, sweep_start, 42, 18, 2) ?? return false
+    let r = s.run_one("base=20,extra=1", 17, sweep_create, sweep_value) ?? return false
+    if r.result.replication.seed != 9140336935745592861 || r.result.outcome != .Ok(23) { return false }
+    let matched: u64 = 0
+    if !s.stream_range(17, 1, sweep_create, sweep_value, { row =>
+        if row.result.replication == r.result.replication { matched += 1 }
+    }) { return false }
+    let cases: Vec<simweft.SweepCase<u64>> = [simweft.SweepCase { case_id: "start", config: 21 }]
+    let named = simweft.Sweep.new(move cases, 42, 18, 2) ?? return false
+    let rows = named.run(sweep_create, sweep_value)
+    matched == 4 && rows[17].result.outcome == r.result.outcome && rows[17].result.replication == r.result.replication
 }

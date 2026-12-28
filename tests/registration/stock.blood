@@ -1,0 +1,31 @@
+namespace inventory
+
+// Installed only in a disposable CLI verification workspace. This consumer
+// deliberately uses a configuration and an observation unknown to the CLI.
+@derive(std.Json)
+pub struct Parameters { units: u64, product: str }
+
+@derive(std.Json)
+pub struct Stock { remaining: u64, product: str }
+
+pub fn validate(p: Parameters) -> Option<str> {
+    if p.product.is_empty() { return .Some("product is required") }
+    .None
+}
+
+priv fn sell(mut stock: Stock, mut w: simweft.World<u64>) -> bool {
+    if stock.remaining == 0 { return false }
+    stock.remaining -= 1
+    true
+}
+
+pub fn create(p: Parameters, seed: u64) -> Option<simweft.Simulation<u64, Stock>> {
+    if p.units == 0 { return .None }
+    let w = simweft.World.new<u64>(seed)
+    let stock = Stock { remaining: p.units, product: p.product.clone() }
+    .Some(simweft.Simulation.new(move w, move stock, sell))
+}
+
+pub fn measure(stock: Stock, w: simweft.World<u64>) -> Stock {
+    Stock { remaining: stock.remaining, product: stock.product.clone() }
+}

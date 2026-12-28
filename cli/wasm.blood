@@ -1,0 +1,62 @@
+namespace simweft_cli
+
+// Only the WASM path needs companion files. Resolve them from the executable
+// even when invoked through PATH, in a different directory or through a symlink.
+priv fn node(adapter: str, module: str) -> std.sys.IoChild
+    needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let executable = std.sys.Process.self_path() ?? fail runtime("cannot locate simweft")
+    let bin = std.path.parent(executable) ?? fail runtime("cannot locate bin directory")
+    let root = std.path.parent(bin) ?? fail runtime("cannot locate installation directory")
+    let lib = std.path.join(root, "libexec/simweft")
+    let script = std.path.join(lib, adapter)
+    let wasm = std.path.join(lib, module)
+    if !(std.sys.Fs.exists(script) ?? false) || !(std.sys.Fs.exists(wasm) ?? false) {
+        fail runtime("missing WASM companions in $lib — extract the complete Simweft archive")
+    }
+    let cmd = std.sys.command("node")
+    cmd.args = [script, wasm]
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    std.sys.spawn_io(cmd, options) ?? fail runtime("cannot start Node.js — install Node.js 18+ or use --backend native")
+}
+
+priv fn wasm_trace(request: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let child = node("wasm.mjs", "lab.wasm")?
+    child.write_all(request) ?? {
+        child.abort()
+        fail runtime("could not send trace request to Node.js")
+    }
+    let output = child.close() ?? fail runtime("could not read WASM trace")
+    if output.status != .Code(0) || output.stdout.is_empty() { fail runtime("WASM trace failed") }
+    output.stdout
+}
+
+// One request at a time bounds both sides of the pipe. A response is one
+// JSON line even if the kernel splits it over several reads.
+priv fn exchange(mut child: std.sys.IoChild, request: str) -> Result<str, Problem> {
+    child.write_all(request) ?? return .Err(runtime("failed to send WASM request"))
+    let data = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_stdout_some(mut data) ?? return .Err(runtime("failed to read WASM reply"))
+        if n == 0 { return .Err(runtime("WASM runner exited without a reply")) }
+        if data.len() > REPLY_LIMIT + 1 { return .Err(runtime("WASM reply exceeds 1 MiB")) }
+        if data.view_of()[data.len() - 1] == 10 { break }
+    }
+    .Ok(data.into_str() ?? return .Err(runtime("invalid UTF-8 in WASM reply")))
+}
+
+priv fn wasm_request(mut child: std.sys.IoChild, job: Job, id: u64) -> Result<str, Problem> {
+    // Pass integer arguments as decimal strings and leave arbitrary parameter
+    // JSON opaque. JavaScript Number would lose precision above 2^53.
+    let line = std.json.Writer.new()
+    line.begin_array()
+    line.u64(job.index.to_u64())
+    line.str("${job.root}")
+    line.str("${job.replications}")
+    line.str("${job.steps}")
+    line.str("$id")
+    line.str(job.params)
+    line.end_array()
+    line.newline()
+    exchange(mut child, line.finish())
+}

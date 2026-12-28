@@ -36,3 +36,34 @@ test "the queue rejects overflow and continues the stream with fresh desks" {
     })
     assert completed == 4
 }
+
+priv fn settings(move point: simweft.SweepPoint<u64>) -> Option<Parameters> {
+    let p = Parameters { initial: point.get("initial")?, capacity: point.get("capacity")? }
+    if validate(p).is_some() { return .None }
+    .Some(p)
+}
+
+@tag("host_id")
+test "the typed queue sweep reproduces the published grid and replays a single case" {
+    let axes: Vec<simweft.SweepAxis<u64>> = [
+        simweft.SweepAxis { name: "initial", values: [0, 2, 4] },
+        simweft.SweepAxis { name: "capacity", values: [8, 16, 32] },
+    ]
+    let .Some(s) = simweft.Sweep.grid(move axes, settings, 42, 100, 16) else { assert false; return }
+    assert s.case_count() == 9 && s.run_count() == 900
+    let seen: u64 = 0
+    let failed: u64 = 0
+    s.stream(create, measure, { row =>
+        assert row.result.replication.id == seen % 100
+        if row.result.outcome is .Err(_) { failed += 1 }
+        seen += 1
+    })
+    assert seen == 900 && failed == 17
+    let .Some(row) = s.run_one("capacity=16,initial=2", 17, create, measure) else { assert false; return }
+    let .Ok(observed) = row.result.outcome else { assert false; return }
+    let p = Parameters { initial: 2, capacity: 16 }
+    let .Some(sim) = create(p, 9140336935745592861) else { assert false; return }
+    assert sim.run(16)
+    let expected = measure(sim.model, sim.world)
+    assert observed.served == expected.served && observed.waiting == expected.waiting
+}

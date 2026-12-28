@@ -1,0 +1,74 @@
+namespace simweft_cli
+
+// Value keeps duplicate keys and the original number tokens. Check the entire
+// tree before any typed decoder can ignore a field or replace an earlier key.
+priv fn validate_json(v: std.json.Value) fails { Problem } {
+    match v {
+        .Object { keys, values } => {
+            let seen = Set.new<str>()
+            for i in 0..keys.len() {
+                if !seen.insert_str_view(keys.get(i)) { fail invalid("duplicate field '${keys.get(i)}'") }
+                validate_json(values.get(i))?
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { validate_json(items.get(i))? }
+        }
+        .Number { value } => {
+            if (value.text.contains("e") || value.text.contains("E") || value.text.contains(".")) && v.as_f64().is_none() {
+                fail invalid("non-finite JSON number")
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn parse_json(text: str) -> std.json.Value fails { Problem } {
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject })
+        ?? fail invalid("invalid JSON")
+    let v = doc.to_value()
+    validate_json(v)?
+    v
+}
+
+priv fn quoted(mut out: std.bytes.Bytes, text: str) {
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_non_ascii: true, escape_del: true })
+}
+
+// Reproduce the compact, recursively sorted M2.1 JSON Lines format. The
+// registry decides the shape of parameters and observations, including nested ones.
+priv fn encode_value(mut out: std.bytes.Bytes, v: std.json.Value) {
+    match v {
+        .Object { keys, values } => {
+            let order = Vec.with_capacity<u64>(keys.len())
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by { a, b => keys.get(a).cmp(keys.get(b)) }
+            out.push_byte('{')
+            for i in 0..order.len() {
+                if i > 0 { out.push_byte(',') }
+                quoted(mut out, keys.get(order[i]))
+                out.push_byte(':')
+                encode_value(mut out, values.get(order[i]))
+            }
+            out.push_byte('}')
+        }
+        .List { items } => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                encode_value(mut out, items.get(i))
+            }
+            out.push_byte(']')
+        }
+        .Str { value } => quoted(mut out, value),
+        .Number { value } => out.push_str(value.text),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Null => out.push_str("null"),
+    }
+}
+
+priv fn canonical(v: std.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    encode_value(mut out, v)
+    out.into_str_lossy()
+}

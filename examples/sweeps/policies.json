@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "receipt-policies",
+  "cases": [
+    {"case_id": "wealth", "model": "wealth", "model_version": "1", "parameters": {"count": 32}},
+    {"case_id": "limited", "model": "limited", "model_version": "1", "parameters": {"count": 32}},
+    {"case_id": "intervention", "model": "intervention", "model_version": "1", "parameters": {"count": 32}}
+  ],
+  "root_seed": "42",
+  "replications": 100,
+  "steps": 16
+}

@@ -1,0 +1,64 @@
+namespace simweft_cli
+
+priv fn frames(path: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Problem } {
+    let text = std.sys.Fs.read_text(path) ?? fail invalid("cannot read trajectory '$path'")
+    let rows = Vec.new<std.json.Value>()
+    for line in text.lines() {
+        let i = rows.len()
+        let v = parse_json(line)?
+        let error = "expected a Simweft snapshot at step $i in $path"
+        let agents = v.get_view("agents") ?? fail invalid(error)
+        let clock = v.get_view("clock") ?? fail invalid(error)
+        let step = clock.get_view("step") ?? fail invalid(error)
+        if !agents.is_array() || step.as_u64() != .Some(i) { fail invalid(error) }
+        rows.push(move v)
+    }
+    if rows.is_empty() { fail invalid("an empty file is not a trajectory") }
+    rows
+}
+
+// Compare by field name in reference order. Construct the path only when
+// unwinding the first difference. Integer comparisons never pass through f64.
+priv fn difference(a: std.json.Value, b: std.json.Value) -> Option<str> {
+    if a == b { return .None }
+    if a.is_object() && b.is_object() {
+        if a is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                let .Some(other) = b.get_view(key) else { return .Some(".$key missing from candidate") }
+                if difference(values.get(i), other) is .Some(rest) { return .Some(".$key$rest") }
+            }
+        }
+        if b is .Object { keys, .. } {
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                if a.get_view(key).is_none() { return .Some(".$key unexpected field") }
+            }
+        }
+        return .None
+    }
+    if a.is_array() && b.is_array() {
+        for i in 0..std.num.min(a.len(), b.len()) {
+            let left = a.at_view(i)?
+            let right = b.at_view(i)?
+            if difference(left, right) is .Some(rest) { return .Some("[$i]$rest") }
+        }
+        if a.len() == b.len() { return .None }
+        return .Some(".length expected ${a.len()}, got ${b.len()}")
+    }
+    .Some(" expected $a, got $b")
+}
+
+priv fn compare(reference: str, candidate: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let a = frames(reference)?
+    let b = frames(candidate)?
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if difference(a[i], b[i]) is .Some(rest) {
+            fail runtime("comparison step $i$rest")
+        }
+    }
+    if a.len() != b.len() {
+        fail runtime("comparison frame count expected ${a.len()}, got ${b.len()}")
+    }
+    emit("Trajectories match\n")?
+}

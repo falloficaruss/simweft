@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Invoked by lab after the binary and its companions have been built.
+set -euo pipefail
+[[ $(uname -sm) == "Linux x86_64" ]] || { echo 'Release target requires Linux x86-64' >&2; exit 1; }
+version=$1
+name="simweft-$version-linux-x86_64"
+mkdir -p .work/dist
+stage=$(mktemp -d .work/dist/stage.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+package="$stage/$name"
+mkdir -p "$package"/{bin,libexec/simweft,examples/experiments,examples/sweeps}
+install -m 755 .work/bin/simweft "$package/bin/"
+install -m 644 .work/libexec/simweft/{lab.wasm,runner.wasm,module.mjs,wasm.mjs,experiment.mjs,experiment_node.mjs} "$package/libexec/simweft/"
+install -m 644 examples/experiments/*.json "$package/examples/experiments/"
+install -m 644 examples/sweeps/*.json "$package/examples/sweeps/"
+install -m 644 cli/RELEASE.md "$package/README.md"
+(
+    cd "$package"
+    sha256sum README.md bin/* libexec/simweft/* examples/experiments/* examples/sweeps/* > SHA256SUMS
+    sha256sum --strict --quiet --check SHA256SUMS
+)
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
+    -C "$stage" -cf - "$name" | gzip -n > "$stage/$name.tar.gz"
+(
+    cd "$stage"
+    sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+)
+mv "$stage/$name.tar.gz" "$stage/$name.tar.gz.sha256" .work/dist/
+echo "Built .work/dist/$name.tar.gz and .work/dist/$name.tar.gz.sha256"

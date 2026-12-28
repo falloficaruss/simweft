@@ -1,0 +1,144 @@
+namespace simweft_cli
+
+@derive(std.Json)
+priv struct Model {
+    model: str,
+    model_version: str,
+    default_parameters: Option<std.json.Value>,
+}
+
+priv struct Job {
+    index: u32,
+    root: u64,
+    replications: u64,
+    steps: u64,
+    params: str,
+}
+
+@derive(Copy)
+priv struct Range { start: u64, end: u64 }
+
+priv fn decimal(text: str, field: str) -> u64 fails { Problem } {
+    if text.is_empty() || text.len() > 20 || (text.len() > 1 && text.starts_with("0")) || text.starts_with("+") {
+        fail invalid("$field requires an unsigned 64-bit decimal integer")
+    }
+    std.num.parse_u64(text) ?? fail invalid("$field requires an unsigned 64-bit decimal integer")
+}
+
+priv fn optional_number(value: Option<str>, field: str, fallback: u64) -> u64 fails { Problem } {
+    if value is .Some(text) { return decimal(text, field)? }
+    fallback
+}
+
+priv fn selection(s: Selection, count: u64) -> Range fails { Problem } {
+    if s.replication.is_some() && (s.start.is_some() || s.limit.is_some()) {
+        fail invalid("use either --replication or a range")
+    }
+    let start = if s.replication is .Some(id) { decimal(id, "replication")? }
+        else { optional_number(s.start, "start", 0)? }
+    if start >= count { fail invalid("replication ID out of range") }
+    let limit = if s.replication.is_some() { 1u64 } else { optional_number(s.limit, "limit", count - start)? }
+    if limit == 0 || limit > count - start { fail invalid("replication range outside the batch") }
+    Range { start, end: start + limit }
+}
+
+priv fn lookup(catalog: Vec<Model>, model: str, version: str) -> u64 fails { Problem } {
+    let known = false
+    for i in 0..catalog.len() {
+        if catalog[i].model != model { continue }
+        if catalog[i].model_version == version { return i }
+        known = true
+    }
+    if known { fail invalid("unknown version '$version' of '$model'") }
+    fail invalid("unknown model '$model', see 'simweft experiment models'")
+}
+
+priv fn file_source(s: Settings) -> Option<str> fails { Problem } {
+    if s.file.is_none() { return .None }
+    reject_overrides(s.options)?
+    s.file.clone()
+}
+
+priv fn reject_overrides(s: Direct) fails { Problem } {
+    if s.model.is_some() || s.model_version.is_some() || s.name.is_some() || s.parameters.is_some() ||
+        s.count.is_some() || s.seed.is_some() || s.replications.is_some() || s.steps.is_some() {
+        fail invalid("an experiment file cannot be combined with model or experiment overrides")
+    }
+}
+
+priv fn definition(s: Settings, catalog: Vec<Model>) -> std.json.Value needs { std.sys.Fs } fails { Problem } {
+    if file_source(s)? is .Some(path) { return parse_json(read_text(path)?)? }
+    direct(s.options, catalog)?
+}
+
+priv fn direct(s: Direct, catalog: Vec<Model>) -> std.json.Value fails { Problem } {
+    direct_base(s, catalog, false)?
+}
+
+priv fn direct_base(s: Direct, catalog: Vec<Model>, varying: bool) -> std.json.Value fails { Problem } {
+    let .Some(model) = s.model else { fail invalid("provide an experiment file or --model") }
+    let version = s.model_version ?? "1"
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("schema_version", 1)
+    w.field_str("name", s.name ?? model)
+    w.field_str("model", model)
+    w.field_str("model_version", version)
+    w.key("parameters")
+    if s.parameters is .Some(params) {
+        w.value(parse_json(params)?)
+    } else if s.count is .Some(n) {
+        w.begin_object()
+        w.field_u64("count", decimal(n, "count")?)
+        w.end_object()
+    } else {
+        let i = lookup(catalog, model, version)?
+        if catalog[i].default_parameters is .Some(defaults) {
+            w.value(defaults)
+        } else if varying {
+            // A complete set of axes can supply every required field.
+            w.begin_object()
+            w.end_object()
+        } else {
+            fail invalid("$model requires --parameters")
+        }
+    }
+    w.field_str("root_seed", s.seed ?? "42")
+    w.field_u64("replications", optional_number(s.replications, "replications", 10)?)
+    w.field_u64("steps", optional_number(s.steps, "steps", 16)?)
+    w.end_object()
+    parse_json(w.finish())?
+}
+
+priv fn string_field(v: std.json.Value, key: str) -> str fails { Problem } {
+    let value = v.get_view(key) ?? fail invalid("missing experiment field '$key'")
+    let text = value.as_str() ?? fail invalid("$key must be a string")
+    // M2.1's whitespace check includes the Unicode space characters and
+    // the four ASCII information separators.
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) && (c < 28 || c > 31) { return text }
+    }
+    fail invalid("$key must be a nonempty string")
+}
+
+priv fn integer_field(v: std.json.Value, key: str) -> u64 fails { Problem } {
+    let value = v.get_view(key) ?? fail invalid("missing experiment field '$key'")
+    value.as_u64() ?? fail invalid("$key must be an unsigned 64-bit integer")
+}
+
+priv fn prepare(v: std.json.Value, catalog: Vec<Model>) -> Job fails { Problem } {
+    if !v.is_object() { fail invalid("experiment must be a JSON object") }
+    if integer_field(v, "schema_version")? != 1 { fail invalid("expected schema_version 1") }
+    let _ = string_field(v, "name")?
+    let model = string_field(v, "model")?
+    let version = string_field(v, "model_version")?
+    let root = decimal(string_field(v, "root_seed")?, "root_seed")?
+    let replications = integer_field(v, "replications")?
+    if replications == 0 { fail invalid("replications must be positive") }
+    let steps = integer_field(v, "steps")?
+    let params = v.get_view("parameters") ?? fail invalid("missing experiment field 'parameters'")
+    if !params.is_object() { fail invalid("parameters must be an object") }
+    if v.len() != 8 { fail invalid("unknown experiment fields") }
+    let index = lookup(catalog, model, version)?
+    Job { index: index.to_u32(), root, replications, steps, params: canonical(params) }
+}

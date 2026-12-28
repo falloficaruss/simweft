@@ -38,4 +38,4 @@ source tools/environment
 blood --version
 clang --version
 wasm-ld --version
-node --version
+if command -v node >/dev/null; then node --version; fi

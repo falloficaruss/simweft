@@ -1,0 +1,172 @@
+namespace simweft_cli
+
+priv enum Design {
+    Named(Vec<std.json.Value>),
+    Grid { model: str, version: str, grid: simweft.SweepGrid<std.json.Value> },
+}
+
+priv struct SweepPlan {
+    name: str,
+    shared: std.json.Value,
+    design: Design,
+    count: u64,
+    replications: u64,
+    simulations: u64,
+}
+
+priv fn design(v: std.json.Value) -> Design fails { Problem } {
+    if v.get_view("cases") is .Some(list) {
+        if v.len() != 6 { fail invalid("named cases cannot include grid or extra fields") }
+        let .List { items } = list else { fail invalid("cases must be a nonempty array") }
+        if items.len() == 0 { fail invalid("cases must be a nonempty array") }
+        let names = Set.new<str>()
+        for item in items.view_of() {
+            let id = string_field(item, "case_id")?
+            if !names.insert_str_view(id) { fail invalid("duplicate case ID '$id'") }
+            if item.len() != 4 { fail invalid("expected case_id, model, model_version and parameters for '$id'") }
+            let _ = string_field(item, "model")?
+            let _ = string_field(item, "model_version")?
+            if item.get_view("parameters").is_none() { fail invalid("missing parameters for '$id'") }
+        }
+        return .Named(items.view_of().to_vec())
+    }
+    let grid = v.get_view("grid") ?? fail invalid("provide a grid or named cases")
+    let model = string_field(v, "model")?
+    let version = string_field(v, "model_version")?
+    if v.len() != 8 { fail invalid("unknown sweep fields") }
+    let .Object { keys, values } = grid else { fail invalid("grid must be an object") }
+    if keys.len() == 0 { fail invalid("grid must have at least one parameter") }
+    let axes = Vec.new<simweft.SweepAxis<std.json.Value>>()
+    for i in 0..keys.len() {
+        let .List { items } = values[i] else { fail invalid("expected an array of values for '${keys[i]}'") }
+        if items.len() == 0 { fail invalid("empty axis '${keys[i]}'") }
+        axes.push(simweft.SweepAxis { name: keys[i].clone(), values: items.view_of().to_vec() })
+    }
+    let product = simweft.SweepGrid.new(move axes, canonical)
+        ?? fail invalid("grid requires nonblank names, unique values and a case count that fits u64")
+    .Grid { model, version, grid: move product }
+}
+
+priv fn sweep_plan(v: std.json.Value) -> SweepPlan fails { Problem } {
+    if !v.is_object() || integer_field(v, "schema_version")? != 1 { fail invalid("expected sweep schema_version 1") }
+    let name = string_field(v, "name")?
+    let _ = decimal(string_field(v, "root_seed")?, "root_seed")?
+    let reps = integer_field(v, "replications")?
+    if reps == 0 { fail invalid("replications must be positive") }
+    let _ = integer_field(v, "steps")?
+    let shared = std.json.object()
+    for key in ["schema_version", "root_seed", "replications", "steps"] {
+        shared.push(key, v.get_view(key) ?? fail invalid("missing $key"))
+    }
+    let shape = design(v)?
+    let count = match shape {
+        .Named(items) => items.len(),
+        .Grid { grid, .. } => grid.len(),
+    }
+    let simulations = reps.checked_mul(count) ?? fail invalid("total simulation count exceeds u64")
+    SweepPlan { name, shared: shared.finish(), design: move shape, count, replications: reps, simulations }
+}
+
+// A listed case is also a complete entry for a named sweep.
+priv fn listed(plan: SweepPlan, i: u64) -> std.json.Value fails { Problem } {
+    match plan.design {
+        .Named(items) => items[i].clone(),
+        .Grid { model, version, grid } => {
+            let point = grid.point(i) ?? fail runtime("missing grid point")
+            let params = std.json.object()
+            for field in point.fields { params.push(field.name, field.value) }
+            let item = std.json.object()
+            item.push("case_id", .Str { value: move point.case_id })
+            item.push("model", .Str { value: model.clone() })
+            item.push("model_version", .Str { value: version.clone() })
+            item.push("parameters", params.finish())
+            item.finish()
+        }
+    }
+}
+
+priv fn case_spec(plan: SweepPlan, item: std.json.Value) -> std.json.Value fails { Problem } {
+    let spec = std.json.object()
+    fields(mut spec, plan.shared)
+    let name = if plan.design is .Named(_) { string_field(item, "case_id")? } else { plan.name.clone() }
+    spec.push("name", .Str { value: move name })
+    for key in ["model", "model_version", "parameters"] {
+        spec.push(key, item.get_view(key) ?? fail invalid("missing $key"))
+    }
+    spec.finish()
+}
+
+// First pass validates even unselected cases, before printing or opening output.
+// Keep only the selected offset. A second pass reconstructs one case at a time.
+priv fn validate_cases(plan: SweepPlan, catalog: Vec<Model>, only: Option<str>,
+    send: (Job, u64) -> Result<str, Problem> from {}) -> Range fails { Problem } {
+    let chosen: Option<u64> = .None
+    for i in 0..plan.count {
+        let item = listed(plan, i)?
+        let id = string_field(item, "case_id")?
+        if only is .Some(key) && key == id { chosen = .Some(i) }
+        try {
+            let job = prepare(case_spec(plan, item)?, catalog)?
+            check_parameters(job, send(job, std.u64.MAX)?)?
+        } catch {
+            Problem { code, message } => fail Problem { code, message: "case '$id' — $message" },
+        }
+    }
+    if chosen is .Some(index) { return Range { start: index, end: index + 1 } }
+    if only is .Some(key) { fail invalid("unknown case '$key', see 'simweft sweep list'") }
+    Range { start: 0, end: plan.count }
+}
+
+priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64) -> Result<str, Problem> from {})
+    needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let source = match s {
+        .Create(input, _) => sweep_source(input, catalog)?,
+        .List(input) => sweep_source(input, catalog)?,
+        .Validate(input) => sweep_source(input, catalog)?,
+        .Run(input, _, _) => sweep_source(input, catalog)?,
+    }
+    let plan = sweep_plan(source)?
+    let only: Option<str> = if s is .Run(_, filter, _) { filter.case.clone() } else { .None }
+    let cases = validate_cases(plan, catalog, only, send)?
+    match s {
+        .Create(input, save) => {
+            let dest = open_output(input.files, save.output)?
+            defer close_output(move dest)?
+            write_output(dest, pretty_json(source))?
+        }
+        .Validate(_) => {
+            let out = std.json.Writer.new()
+            out.begin_object()
+            out.field_str("name", plan.name)
+            out.field_u64("cases", plan.count)
+            out.field_u64("replications", plan.replications)
+            out.field_u64("simulations", plan.simulations)
+            out.end_object()
+            out.newline()
+            emit(out.view_of())?
+        }
+        .List(_) => {
+            for i in 0..plan.count {
+                emit(canonical(listed(plan, i)?))?
+                emit("\n")?
+            }
+        }
+        .Run(input, _, options) => {
+            let ids = selection(options, plan.replications)?
+            let dest = open_output(input.files, options.output)?
+            defer close_output(move dest)?
+            let failed: u64 = 0
+            for i in cases.start..cases.end {
+                let item = listed(plan, i)?
+                let spec = case_spec(plan, item)?
+                let job = prepare(spec, catalog)?
+                let metadata = std.json.object()
+                fields(mut metadata, spec)
+                metadata.push("sweep_name", .Str { value: plan.name.clone() })
+                metadata.push("case_id", .Str { value: string_field(item, "case_id")? })
+                failed += write_batch(metadata.finish(), job, ids, send, dest)?
+            }
+            if failed > 0 { fail runtime("$failed replication(s) failed") }
+        }
+    }
+}
