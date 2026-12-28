@@ -48,6 +48,22 @@ To see how a receipt rule changes the same proposed transfers, run
 
 All three agents arrive in cell 2. Agents 2 and 3 offer coins to agent 1, who offers a coin to agent 2. Accepting every transfer gives balances `[2, 1, 0]`. With limited receipts, agent 3 keeps its coin and the balances are `[1, 1, 1]`.
 
+## Run an experiment
+
+An experiment starts a fresh simulation for each zero-based replication ID. A root seed and an ID determine the seed, so two policies can start with paired draws. Each JSON line contains the settings, ID, seed, completed steps and a final result or failure.
+
+```sh
+./lab experiment models
+./lab experiment validate examples/experiments/wealth.json
+./lab experiment run examples/experiments/wealth.json --output .work/wealth.jsonl
+./lab experiment run examples/experiments/wealth.json --replication 17 --backend wasm
+sed -n '18p' .work/wealth.jsonl
+```
+
+The example runs 100 worlds of 256 agents for 1,024 steps each. ID 17 uses seed `9140336935745592861`. The final distribution has 256 coins, 101 empty wallets and a maximum balance of 7. To inspect every step in a shorter run, pass its derived seed to `./lab run`.
+
+The [experiment guide](examples/experiments/README.md) covers direct commands, reusable files, replay, typed Blood calls and registering a new model. The [queue example](examples/queue/desk.blood) defines its own parameters and observation in a separate package.
+
 ## Reproduce a run
 
 ```sh
@@ -64,12 +80,13 @@ Each of the five scenarios runs under 24 configurations, for 1,490 reference sna
 
 | Command | Purpose |
 |---|---|
-| `./lab test` | Type-check, lint and run native Blood tests and host-side benchmark controls |
-| `./lab build` | Build the native library, C header and WebAssembly module |
-| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories |
+| `./lab test` | Type-check, lint and run native Blood and host tests |
+| `./lab build` | Build native libraries, C headers and WebAssembly modules for traces and experiments |
+| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories and experiment records |
 | `./lab browser` | Use headless Chromium for the WebAssembly comparison |
 | `./lab mesa` | Include the separate Mesa controls |
 | `./lab bench --trials 9` | Measure native storage layouts and all three models with GNU time available at `/usr/bin/time` |
+| `./lab bench-experiment` | Compare streaming replications with a manual loop, checking both against standalone traces |
 | `./lab profile` | Time proposal, resolution, validation, commit and alliance work in an isolated native build |
 | `./lab scale --sizes 1000 10000` | Measure iteration, population churn, grid moves and membership queries |
 | `./lab compare-bench` | Interleave available native releases and check steady-state allocations |
@@ -84,6 +101,7 @@ For `mesa` and `all`, supply Git, a separate Mesa checkout and a Python environm
 ## Repository guide
 
 - [`simweft/`](simweft/README.md) contains the modelling API. Its interfaces are experimental.
-- [`examples/claims/`](examples/claims/) and [`models/`](models/) are ordinary consumers of the package.
+- [`examples/claims/`](examples/claims/), [`examples/queue/`](examples/queue/) and [`models/`](models/) are ordinary consumers of the package.
+- [`runner/`](runner/) registers models and their final observations for the experiment CLI.
 - [`harness/`](harness/) owns the test exports and JSON snapshots. The library has no host bindings.
 - [`tools/`](tools/) contains the host adapters and verification code. [`benchmarks/`](benchmarks/) measures updates separately from trace generation.

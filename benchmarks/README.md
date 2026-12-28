@@ -4,12 +4,13 @@ Run `./lab verify` before comparing performance. The trajectory checks cover the
 
 ```sh
 ./lab bench
+./lab bench-experiment
 ./lab profile
 ./lab scale --sizes 1000 10000
 ./lab compare-bench
 ```
 
-The default reports are `.work/measurements.json`, `.work/profile.json`, `.work/scale.json` and `.work/compare-bench.json`. The last three commands accept `--output PATH`. Keep each report with its compiler versions, processor, binary digests, configuration, checksums and individual samples.
+The default reports are `.work/measurements.json`, `.work/experiment-benchmark.json`, `.work/profile.json`, `.work/scale.json` and `.work/compare-bench.json`. The last four commands accept `--output PATH`. Keep each report with its compiler versions, processor, binary digests, configuration, checksums and individual samples.
 
 ## Reading the results
 
@@ -18,6 +19,18 @@ Each sample runs a fresh native release process. The driver rotates which varian
 `./lab bench` runs nine measured trials by default. It covers the original layout experiments and 64 steps of each model at seed 42. The [layout workloads](layout.blood) have a scalar checksum. The [model workloads](models.blood) compare their final checksums with an untimed native trace.
 
 `./lab profile` builds a separate, temporary source tree and instruments the actual callbacks there. It reports proposal collection, resolution, validation, state writes and grid maintenance. Alliance has its own pair selection and group creation phases. The ordinary build runs alongside the instrumented one so that timing overhead is visible. Counters can change code generation. Use the uninstrumented measurements for performance comparisons. The default is nine measured trials of 1,024 steps. Pass `--steps 64` for shorter runs.
+
+## Measuring independent replications
+
+```sh
+./lab bench-experiment --trials 21 --replications 1 100 1000 10000 100000
+```
+
+The [native workload](replications/main.blood) compares `Experiment.stream` with a manual loop. Both derive the seed from root 42 and the zero-based ID, build a new wealth world of 16 agents, run eight ticks and project one weighted sum of positions and balances. Each path accumulates results weighted by ID plus one. The [driver](../tools/benchmark_experiments.py) recomputes every expected sum from standalone trajectories using an independent seed calculation.
+
+The initialization phase runs one untimed replication relative to the comparison. The update interval covers the entire batch, including setup, teardown and observation of each world. It excludes JSON, CLI transport and disk I/O. Compare the stream and manual medians, extra allocation calls and bytes, and peak RSS as batch size grows. A ratio above one means the stream took longer. Cumulative allocation volume grows as each new world is constructed. Peak RSS measures the process high-water mark. It includes runtime and allocator overhead.
+
+The default is nine measured trials each at 1, 100, 1,000 and 10,000 replications. The driver accepts batch sizes up to 100,000 and limits each measured process to 90 seconds. Small timing differences can come from process scheduling or CPU frequency changes. This benchmark measures native typed calls on one model. Use separate measurements for host throughput or the memory cost of collecting all results.
 
 ## Comparing releases
 

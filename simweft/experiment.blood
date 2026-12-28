@@ -1,0 +1,103 @@
+namespace simweft
+
+pub const SEED_VERSION: str = "simweft-seed-v1"
+
+/// The same root and ID give the same seed across models and batch sizes.
+/// Address a replication directly, without consuming any model draws.
+pub fn replication_seed(root: u64, id: u64) -> u64 {
+    mix(root.wrapping_add(GAMMA.wrapping_mul(id)))
+}
+
+@derive(Copy, Eq, Show)
+pub struct Replication { pub id: u64, pub seed: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum ExperimentFailure { Initialization, Simulation(Failure) }
+
+@derive(Copy)
+pub struct ReplicationResult<R> {
+    pub replication: Replication,
+    pub completed_steps: u64,
+    pub outcome: Result<R, ExperimentFailure>,
+}
+
+/// A fixed configuration. The factory and projection are ordinary functions
+/// so they cannot capture mutable state shared between replications.
+@derive(Copy)
+pub struct Experiment<C> {
+    priv config: C,
+    priv root: u64,
+    priv count: u64,
+    priv duration: u64,
+}
+
+pub fn Experiment.new<C>(move config: C, root_seed: u64, replications: u64, steps: u64) -> Option<Experiment<C>> {
+    if replications == 0 || steps > std.u64.MAX / TICK { return .None }
+    .Some(Experiment { config: move config, root: root_seed, count: replications, duration: steps })
+}
+
+priv fn descriptor(root: u64, id: u64) -> Replication {
+    Replication { id, seed: replication_seed(root, id) }
+}
+
+pub fn Experiment.replication<C>(e: Experiment<C>, id: u64) -> Option<Replication> {
+    if id >= e.count { return .None }
+    .Some(descriptor(e.root, id))
+}
+
+priv fn execute<C, T: std.Copy, M, R>(e: Experiment<C>, replication: Replication,
+    create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R) -> ReplicationResult<R> {
+    let .Some(sim) = create(e.config, replication.seed) else {
+        return ReplicationResult { replication, completed_steps: 0, outcome: .Err(.Initialization) }
+    }
+    if sim.world.seed() != replication.seed || sim.world.steps() != 0 || sim.failure().is_some() {
+        return ReplicationResult { replication, completed_steps: 0, outcome: .Err(.Initialization) }
+    }
+    // The clock has already advanced if a tick rejects its changes.
+    // Count successful steps only, and never project a partially failed tick.
+    for completed in 0..e.duration {
+        if !sim.step() {
+            let .Some(cause) = sim.failure() else { assert false; break }
+            return ReplicationResult { replication, completed_steps: completed, outcome: .Err(.Simulation(cause)) }
+        }
+    }
+    ReplicationResult { replication, completed_steps: e.duration, outcome: .Ok(project(sim.model, sim.world)) }
+}
+
+/// None means an out-of-range ID. A failed run has its own result record.
+pub fn Experiment.run_one<C, T: std.Copy, M, R>(e: Experiment<C>, id: u64,
+    create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R) -> Option<ReplicationResult<R>> {
+    let replication = e.replication(id)?
+    .Some(execute(e, replication, create, project))
+}
+
+/// Visit a nonempty range in ID order. An invalid range emits nothing.
+/// Each simulation is dropped before the consumer receives its result.
+pub fn Experiment.stream_range<C, T: std.Copy, M, R>(e: Experiment<C>, start: u64, count: u64,
+    create: fn(C, u64) -> Option<Simulation<T, M>>, project: fn(M, World<T>) -> R,
+    emit: (ReplicationResult<R>) -> ()) -> bool {
+    if start >= e.count || count == 0 || count > e.count - start { return false }
+    for id in start..(start + count) {
+        let result = execute(e, descriptor(e.root, id), create, project)
+        emit(result)
+    }
+    true
+}
+
+pub fn Experiment.stream<C, T: std.Copy, M, R>(e: Experiment<C>,
+    create: fn(C, u64) -> Option<Simulation<T, M>>, project: fn(M, World<T>) -> R,
+    emit: (ReplicationResult<R>) -> ()) {
+    let _ = e.stream_range(0, e.count, create, project, emit)
+}
+
+pub fn Experiment.run<C, T: std.Copy, M, R>(e: Experiment<C>,
+    create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R) -> Vec<ReplicationResult<R>> {
+    let records = Vec.new<ReplicationResult<R>>()
+    for id in 0..e.count {
+        records.push(execute(e, descriptor(e.root, id), create, project))
+    }
+    records
+}

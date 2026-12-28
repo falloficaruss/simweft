@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "alliance",
+  "model": "alliance",
+  "model_version": "1",
+  "parameters": {
+    "count": 32
+  },
+  "root_seed": "42",
+  "replications": 100,
+  "steps": 16
+}

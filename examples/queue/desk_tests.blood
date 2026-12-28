@@ -1,0 +1,38 @@
+namespace queueing
+
+@tag("host_id")
+test "the queue uses the typed experiment API without the registry" {
+    let p = Parameters { initial: 3, capacity: 32 }
+    let .Some(e) = simweft.Experiment.new(p, 42, 100, 16) else { assert false; return }
+    let batch = e.run(create, measure)
+    let .Some(row) = e.run_one(17, create, measure) else { assert false; return }
+    let .Ok(replayed) = row.outcome else { assert false; return }
+    let .Ok(original) = batch[17].outcome else { assert false; return }
+    assert row.replication == batch[17].replication
+    assert row.completed_steps == 16 && row.replication.seed == 9140336935745592861
+    assert replayed.served == original.served && replayed.waiting == original.waiting
+
+    let .Some(sim) = create(p, row.replication.seed) else { assert false; return }
+    assert sim.run(16)
+    let direct = measure(sim.model, sim.world)
+    assert direct.served == replayed.served && direct.waiting == replayed.waiting
+}
+
+@tag("host_id")
+test "the queue rejects overflow and continues the stream with fresh desks" {
+    let .Some(e) = simweft.Experiment.new(Parameters { initial: 0, capacity: 1 }, 42, 4, 2)
+        else { assert false; return }
+    let completed: u64 = 0
+    e.stream(create, measure, { row =>
+        if row.replication.id % 2 == 0 {
+            let .Ok(value) = row.outcome else { assert false; return }
+            assert row.completed_steps == 2 && value.served == 1
+            assert value.waiting == row.replication.id / 2
+        } else {
+            let .Err(.Simulation(.StepRejected)) = row.outcome else { assert false; return }
+            assert row.completed_steps == row.replication.id / 2
+        }
+        completed += 1
+    })
+    assert completed == 4
+}

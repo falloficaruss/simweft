@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Simweft experiment v1",
+  "description": "The compiled registry checks model IDs, versions and typed parameters. The CLI also checks the u64 bound on root_seed and rejects duplicate keys.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "name", "model", "model_version", "parameters", "root_seed", "replications", "steps"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "name": {"$ref": "#/$defs/name"},
+    "model": {"$ref": "#/$defs/name"},
+    "model_version": {"$ref": "#/$defs/name"},
+    "parameters": {"type": "object"},
+    "root_seed": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "replications": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+    "steps": {"type": "integer", "minimum": 0, "maximum": 1844674407370955161}
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "\\S"}
+  }
+}

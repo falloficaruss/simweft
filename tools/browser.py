@@ -4,6 +4,7 @@ from base64 import b64encode
 from pathlib import Path
 
 from verify import encode_requests, verify
+from verify_experiments import verify_experiments
 
 try:
     from playwright.sync_api import sync_playwright
@@ -41,6 +42,25 @@ def main():
                 return text.encode("utf-8")
 
             verify(runner=run)
+            page.evaluate(
+                """async ([adapter, module]) => {
+                    const {openRunner} = await import(adapter);
+                    const bytes = Uint8Array.from(atob(module), c => c.charCodeAt(0));
+                    globalThis.runner = await openRunner(bytes);
+                }""",
+                [
+                    "data:text/javascript;base64," + encoded("tools/experiment.mjs"),
+                    encoded(".work/runner.wasm"),
+                ],
+            )
+
+            def experiment(request):
+                return page.evaluate("r => runner.call(r)", request).encode("utf-8")
+
+            try:
+                verify_experiments(experiment, run)
+            finally:
+                page.evaluate("runner.close()")
         finally:
             browser.close()
 

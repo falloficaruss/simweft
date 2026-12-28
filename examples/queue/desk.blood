@@ -1,0 +1,40 @@
+namespace queueing
+
+// An independent model with its own configuration and final observation.
+@derive(Copy, std.Json)
+pub struct Parameters { pub initial: u64, pub capacity: u64 }
+
+pub fn validate(p: Parameters) -> Option<str> {
+    if p.capacity == 0 { return .Some("capacity must be positive") }
+    if p.initial > p.capacity { return .Some("initial must be at most capacity") }
+    .None
+}
+
+@derive(Copy, std.Json)
+pub struct Totals { pub waiting: u64, pub served: u64 }
+
+@derive(Copy)
+pub struct Desk { priv agent: simweft.Agent<Totals>, priv capacity: u64 }
+
+// Serve one waiting customer before drawing 0, 1 or 2 arrivals. Reject
+// overflow so a capacity assumption can be tested across replications.
+priv fn tick(mut desk: Desk, mut w: simweft.World<Totals>) -> bool {
+    let .Some(state) = desk.agent.read(w) else { return false }
+    let .Some(arrivals) = desk.agent.choose(w, 1, 3) else { return false }
+    let served: u64 = if state.waiting == 0 { 0 } else { 1 }
+    let remaining = state.waiting - served
+    if arrivals > desk.capacity - remaining { return false }
+    w.set(desk.agent, Totals { waiting: remaining + arrivals, served: state.served + served })
+}
+
+pub fn create(p: Parameters, seed: u64) -> Option<simweft.Simulation<Totals, Desk>> {
+    if validate(p).is_some() { return .None }
+    let w = simweft.World.new<Totals>(seed)
+    let agent = w.add(Totals { waiting: p.initial, served: 0 })
+    .Some(simweft.Simulation.new(move w, Desk { agent, capacity: p.capacity }, tick))
+}
+
+pub fn measure(desk: Desk, w: simweft.World<Totals>) -> Totals {
+    let .Some(state) = desk.agent.read(w) else { assert false; return Totals { waiting: 0, served: 0 } }
+    state
+}

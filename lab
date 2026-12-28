@@ -20,8 +20,15 @@ Usage: ./lab COMMAND [OPTIONS]
   run MODEL          Print JSON Lines for wealth, limited, alliance, intervention or claims
                      [--seed 42] [--count 32] [--steps 16] [--reverse]
                      [--backend native|wasm]
+  experiment models  List registered models, versions and defaults
+  experiment validate FILE | --model MODEL [OPTIONS]
+                     Check a definition and print reusable JSON
+  experiment run FILE | --model MODEL [OPTIONS]
+                     Stream JSON Lines [--replication ID] [--backend native|wasm]
+                     [--output PATH]. See ./lab experiment run --help
   compare A B        Locate the first differing field in two JSONL traces
   bench              Run interleaved native benchmarks [--trials 9]
+  bench-experiment   Compare replication streams with a manual loop [--trials 9]
   profile            Time execution phases in an isolated build [--trials 9]
   scale              Run the synthetic scaling matrix [--help for workloads]
   compare-bench      Interleave M0, M1 and current releases [--trials 21]
@@ -39,12 +46,18 @@ case "$action" in
     help|--help|-h) usage; exit 0 ;;
     bootstrap) exec tools/bootstrap ;;
     compare) exec python3 tools/verify.py compare "$@" ;;
-    test|build|verify|browser|mesa|run|bench|profile|scale|compare-bench|all) ;;
+    experiment)
+        if [[ $# == 0 || ${1:-} == --help || ${1:-} == -h || ${2:-} == --help || ${2:-} == -h ]]; then
+            exec python3 tools/experiment.py "$@"
+        fi
+        ;;
+    test|build|verify|browser|mesa|run|bench|bench-experiment|profile|scale|compare-bench|all) ;;
     *) usage >&2; exit 2 ;;
 esac
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     case "$action" in
         profile|compare-bench) exec python3 tools/performance.py "$action" "$@" ;;
+        bench-experiment) exec python3 tools/benchmark_experiments.py "$@" ;;
         scale) exec python3 tools/scale.py "$@" ;;
     esac
 fi
@@ -67,6 +80,11 @@ modules() {
     blood build bridge --release --emit cdylib --target wasm32-unknown-unknown -o .work/lab.wasm
 }
 
+runner_modules() {
+    blood build runner --release --emit cdylib --emit-header .work/runner.h -o .work/runner.so
+    blood build runner --release --emit cdylib --target wasm32-unknown-unknown -o .work/runner.wasm
+}
+
 mesa_verify() {
     local checkout=${MESA_ROOT:-"$root/../mesa"}
     local interpreter=${MESA_PYTHON:-"$HOME/miniforge3/envs/mesa/bin/python"}
@@ -83,12 +101,24 @@ measure() {
     python3 tools/benchmark.py "$@"
 }
 
+measure_experiments() {
+    blood build batchbench.main --release -o .work/measure-experiment
+    python3 tools/benchmark_experiments.py "$@"
+}
+
 case "$action" in
     test) unit_tests ;;
-    build) modules ;;
-    verify) unit_tests; modules; python3 tools/verify.py verify ;;
+    build) modules; runner_modules ;;
+    verify)
+        unit_tests
+        modules
+        runner_modules
+        python3 tools/verify.py verify
+        python3 tools/verify_experiments.py
+        ;;
     browser)
         modules
+        runner_modules
         interpreter=${BROWSER_PYTHON:-python3}
         if [[ -z "${BROWSER_PYTHON:-}" ]] && ! python3 -c 'import playwright' 2>/dev/null; then
             fallback=${MESA_PYTHON:-"$HOME/miniforge3/envs/mesa/bin/python"}
@@ -98,7 +128,9 @@ case "$action" in
         ;;
     mesa) modules; mesa_verify ;;
     run) modules >&2; python3 tools/verify.py run "$@" ;;
+    experiment) runner_modules >&2; python3 tools/experiment.py "$@" ;;
     bench) modules; measure "$@" ;;
+    bench-experiment) modules; measure_experiments "$@" ;;
     profile|compare-bench)
         modules
         blood build measure.main --release -o .work/measure
@@ -113,7 +145,10 @@ case "$action" in
         blood test --engine vm --skip-tag host_perf --skip-tag host_id
         blood test --engine native --release --guard
         modules
+        runner_modules
         mesa_verify
+        python3 tools/verify_experiments.py
         measure "$@"
+        measure_experiments "$@"
         ;;
 esac

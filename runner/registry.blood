@@ -1,0 +1,22 @@
+namespace runner
+
+priv fn registry() -> Vec<Entry> {
+    [
+        Entry { model: "wealth", version: "1", run: wealth, defaults: .Some(population_defaults) },
+        Entry { model: "limited", version: "1", run: limited, defaults: .Some(population_defaults) },
+        Entry { model: "intervention", version: "1", run: intervention, defaults: .Some(population_defaults) },
+        Entry { model: "alliance", version: "1", run: alliance, defaults: .Some(population_defaults) },
+        Entry { model: "claims", version: "1", run: site_claims, defaults: .Some(population_defaults) },
+        Entry { model: "queue", version: "1", run: queue, defaults: .Some(queue_defaults) },
+    ]
+}
+
+priv fn population_defaults(mut w: std.json.Writer) { w.value(Population { count: 32 }) }
+
+priv fn queue_defaults(mut w: std.json.Writer) {
+    w.value(queueing.Parameters { initial: 3, capacity: 32 })
+}
+
+priv fn queue(request: Request, params: [u8], mut w: std.json.Writer) {
+    evaluate(request, params, mut w, queueing.validate, queueing.create, queueing.measure)
+}

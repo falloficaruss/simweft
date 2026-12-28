@@ -94,6 +94,21 @@ Use `w.add_member` and `w.remove_member` for labelled links. `w.members_of` and 
 
 Use stable IDs, integer arithmetic and explicit tie rules for portable models. The [verification matrix](../README.md#reproduce-a-run) covers the included examples. Custom floating-point code, external inputs and other targets need separate checks.
 
+## Replicate a model
+
+Use [`Experiment.new(move config, root_seed, replications, steps)`](experiment.blood) to specify one fixed configuration. Supply two ordinary functions on each call.
+
+- `create(config, seed)` returns `Option<Simulation<T, M>>`. Construct a fresh world with the supplied seed, initialize its agents and schedule interventions. It must have zero completed ticks and no recorded failure.
+- `project(model, world)` reads the final state and returns one owned value. A duration of zero projects the initial state. Only successful runs reach this function.
+
+`e.run(create, project)` collects the results. `e.stream(create, project, emit)` passes each read-only result to a callback in ascending ID order after dropping the simulation. `e.stream_range(start, count, create, project, emit)` returns false without calling the factory for an empty or out-of-bounds range. `e.run_one(id, create, project)` and `e.replication(id)` return `.None` outside the batch. The latter only computes the ID and seed.
+
+Each `ReplicationResult<R>` has `replication.id`, `replication.seed`, `completed_steps` and `outcome`. Match `.Ok(value)`, `.Err(.Initialization)` or `.Err(.Simulation(cause))`. A rejected tick can increment the world's step counter before it fails. The record counts only successful ticks. A failed replication leaves subsequent IDs and seeds unchanged.
+
+`replication_seed(root_seed, id)` uses [the versioned mapping](../examples/experiments/README.md#how-seeds-work). To compare policies, use the same root and ID with both factories. Record stable IDs in observations. An agent handle belongs only to the world that created it, even on replay.
+
+The [queue tests](../examples/queue/desk_tests.blood) show collection, replay and streaming using a model package with no CLI dependency. The [experiment guide](../examples/experiments/README.md) also shows how to register that model for native and WebAssembly runs.
+
 ## Planning larger runs
 
 Use `w.each` for a single pass and `w.agents()` when a selection must survive changes to the world. Keep phase buffers on the model so later steps can reuse them. The engine chooses how to visit rows, update cells and find group members internally. These choices preserve the same ID order and simultaneous conflict rules.

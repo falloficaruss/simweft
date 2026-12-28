@@ -1,0 +1,11 @@
+Package {
+    name: "runner"
+    caps: []
+    deps: [
+        Dep { name: "simweft", caps: [] },
+        Dep { name: "models", caps: [] },
+        Dep { name: "claims", caps: [] },
+        Dep { name: "queueing", caps: [] },
+    ]
+    ffi: Ffi { symbols: ["experiment_models", "experiment"] }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "queueing"
+    caps: []
+    deps: [Dep { name: "simweft", caps: [] }]
+}

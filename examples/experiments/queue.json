@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "queue",
+  "model": "queue",
+  "model_version": "1",
+  "parameters": {
+    "initial": 3,
+    "capacity": 32
+  },
+  "root_seed": "42",
+  "replications": 100,
+  "steps": 16
+}

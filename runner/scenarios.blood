@@ -1,0 +1,98 @@
+namespace runner
+
+@derive(Copy, std.Json)
+priv struct Population { count: u64 }
+
+priv fn population(p: Population) -> Option<str> {
+    if p.count == 0 || p.count > 256 { return .Some("count must be between 1 and 256") }
+    .None
+}
+
+priv fn founders(p: Population) -> Option<str> {
+    if p.count == 0 || p.count > 64 { return .Some("count must be between 1 and 64") }
+    .None
+}
+
+priv fn exchange(p: Population, seed: u64) -> Option<simweft.Simulation<models.Wallet, models.Wealth>> {
+    models.Wealth.new(p.count, seed, .All)
+}
+
+priv fn restrict(p: Population, seed: u64) -> Option<simweft.Simulation<models.Wallet, models.Wealth>> {
+    models.Wealth.new(p.count, seed, .One)
+}
+
+priv fn change_rule(p: Population, seed: u64) -> Option<simweft.Simulation<models.Wallet, models.Wealth>> {
+    let sim = exchange(p, seed)?
+    let _ = sim.world.schedule(15, 0, 1)?
+    .Some(sim)
+}
+
+@derive(Copy, std.Json)
+priv struct Distribution { total_wealth: u64, zero_wealth_count: u64, maximum_wealth: u64 }
+
+priv fn distribution(model: models.Wealth, w: simweft.World<models.Wallet>) -> Distribution {
+    let total: u64 = 0
+    let zeroes: u64 = 0
+    let maximum: u64 = 0
+    w.each { _, wallet =>
+        total += wallet.coins
+        if wallet.coins == 0 { zeroes += 1 }
+        if wallet.coins > maximum { maximum = wallet.coins }
+    }
+    Distribution { total_wealth: total, zero_wealth_count: zeroes, maximum_wealth: maximum }
+}
+
+priv fn wealth(request: Request, params: [u8], mut w: std.json.Writer) {
+    evaluate(request, params, mut w, population, exchange, distribution)
+}
+
+priv fn limited(request: Request, params: [u8], mut w: std.json.Writer) {
+    evaluate(request, params, mut w, population, restrict, distribution)
+}
+
+priv fn intervention(request: Request, params: [u8], mut w: std.json.Writer) {
+    evaluate(request, params, mut w, population, change_rule, distribution)
+}
+
+priv fn parties(p: Population, seed: u64) -> Option<simweft.Simulation<models.Party, models.Alliances>> {
+    models.Alliances.new(p.count, seed)
+}
+
+@derive(Copy, std.Json)
+priv struct Levels { founder_count: u64, alliance_count: u64, maximum_level: u64 }
+
+priv fn levels(model: models.Alliances, w: simweft.World<models.Party>) -> Levels {
+    let original: u64 = 0
+    let maximum: u64 = 0
+    w.each { _, party =>
+        if party.level == 0 { original += 1 }
+        if party.level > maximum { maximum = party.level }
+    }
+    Levels { founder_count: original, alliance_count: w.len() - original, maximum_level: maximum }
+}
+
+priv fn alliance(request: Request, params: [u8], mut w: std.json.Writer) {
+    evaluate(request, params, mut w, founders, parties, levels)
+}
+
+priv fn contest(p: Population, seed: u64) -> Option<simweft.Simulation<claims.State, claims.Contest>> {
+    claims.Contest.new(p.count, seed)
+}
+
+@derive(Copy, std.Json)
+priv struct Score { west_wins: u64, east_wins: u64, winner_id: Option<u64> }
+
+priv fn wins(w: simweft.World<claims.State>, id: u64) -> u64 {
+    let .Some(a) = w.agent(id) else { assert false; return 0 }
+    let .Some(.Team(n)) = a.read(w) else { assert false; return 0 }
+    n
+}
+
+priv fn score(model: claims.Contest, w: simweft.World<claims.State>) -> Score {
+    let winner_id = claims.winner(w).map { move player => player.id() }
+    Score { west_wins: wins(w, 1), east_wins: wins(w, 2), winner_id }
+}
+
+priv fn site_claims(request: Request, params: [u8], mut w: std.json.Writer) {
+    evaluate(request, params, mut w, population, contest, score)
+}

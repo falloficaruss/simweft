@@ -1,0 +1,58 @@
+namespace batchbench
+
+priv fn create(count: u64, seed: u64) -> Option<simweft.Simulation<models.Wallet, models.Wealth>> {
+    models.Wealth.new(count, seed, .All)
+}
+
+priv fn checksum(model: models.Wealth, w: simweft.World<models.Wallet>) -> u64 {
+    let sum: u64 = 0
+    w.each { a, wallet => sum += a.id() * ((a.position(w) ?? 16) + 16 * wallet.coins) }
+    sum
+}
+
+// Both paths include seed derivation, fresh construction, updates, a single
+// observation and teardown. Retain only an ID-weighted sum across runs.
+priv fn manual(n: u64, steps: u64, reps: u64) -> Option<u64> {
+    let sum: u64 = 0
+    for i in 0..reps {
+        let sim = create(n, simweft.replication_seed(42, i))?
+        if !sim.run(steps) { return .None }
+        sum += (i + 1) * checksum(sim.model, sim.world)
+    }
+    .Some(sum)
+}
+
+priv fn stream(n: u64, steps: u64, reps: u64) -> Option<u64> {
+    let e = simweft.Experiment.new(n, 42, reps, steps)?
+    let sum: u64 = 0
+    let completed: u64 = 0
+    e.stream(create, checksum, { r =>
+        if r.outcome is .Ok(value) {
+            sum += (r.replication.id + 1) * value
+            completed += 1
+        }
+    })
+    if completed != reps { return .None }
+    .Some(sum)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 4 { return 2 }
+    let n = std.num.parse_u64(args[1]) ?? return 2
+    let steps = std.num.parse_u64(args[2]) ?? return 2
+    let reps = std.num.parse_u64(args[3]) ?? return 2
+    if n == 0 || n > 256 || steps > 1024 || reps == 0 || reps > 100000 { return 2 }
+    if args[0] != "manual" && args[0] != "stream" { return 2 }
+    let run: fn(u64, u64, u64) -> Option<u64> = manual
+    if args[0] == "stream" { run = stream }
+    let start = measure.mark()
+    let _ = run(n, steps, 1) ?? return 1
+    let ready = measure.mark()
+    let total = run(n, steps, reps) ?? return 1
+    let check = total.black_box()
+    let done = measure.mark()
+    let result = measure.sample(start, ready, done, done, check)
+    std.sys.Stdio.write_out(std.json.encode(result)) ?? return 1
+    0
+}

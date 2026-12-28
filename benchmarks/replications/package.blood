@@ -1,0 +1,10 @@
+Package {
+    name: "batchbench"
+    entry: "batchbench.main"
+    caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "simweft", caps: [] },
+        Dep { name: "models", caps: [] },
+        Dep { name: "measure", caps: [.Env, .Stdio] },
+    ]
+}

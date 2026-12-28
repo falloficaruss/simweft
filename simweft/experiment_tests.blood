@@ -1,0 +1,154 @@
+namespace simweft
+
+test "seed v1 addresses the full u64 domain without consuming a stream" {
+    assert SEED_VERSION == "simweft-seed-v1"
+    assert replication_seed(0, 0) == 16294208416658607535
+    assert replication_seed(42, 0) == 13679457532755275413
+    assert replication_seed(42, 1) == 2949826092126892291
+    assert replication_seed(42, 17) == 9140336935745592861
+    assert replication_seed(42, 9007199254740993) == 3302702914526885413
+    assert replication_seed(std.u64.MAX, 0) == 16490336266968443936
+    assert replication_seed(std.u64.MAX, std.u64.MAX) == 13029008266876403067
+}
+
+priv fn trial(start: u64, seed: u64) -> Option<Simulation<u64, u64>> {
+    .Some(Simulation.new(make_world<u64>(seed, 0, 1), start, increment))
+}
+
+priv fn final_count(count: u64, w: World<u64>) -> u64 { count }
+
+test "collect, stream, replay and extend a batch without renumbering" {
+    let .Some(e) = Experiment.new(0u64, 42, 100, 3) else { assert false; return }
+    let .Some(larger) = Experiment.new(0u64, 42, 1000, 3) else { assert false; return }
+    let records = e.run(trial, final_count)
+    assert records.len() == 100
+    let .Some(r) = e.run_one(17, trial, final_count) else { assert false; return }
+    assert r.replication == records[17].replication
+    assert r.replication.seed == 9140336935745592861
+    assert r.completed_steps == 3 && r.outcome == .Ok(3)
+    let next: u64 = 0
+    larger.stream(trial, final_count, { item =>
+        assert item.replication.id == next
+        if next < 100 {
+            assert item.replication == records[next].replication
+            assert item.outcome == records[next].outcome
+        }
+        next += 1
+    })
+    assert next == 1000
+    for i in 0u64..100 {
+        let id = (i * 37) % 100
+        let .Some(one) = e.run_one(id, trial, final_count) else { assert false; return }
+        assert one.replication == records[id].replication
+    }
+}
+
+test "zero steps, boundary IDs and rejected ranges" {
+    assert Experiment.new(1u64, 0, 0, 0).is_none()
+    assert Experiment.new(1u64, 0, 1, std.u64.MAX / TICK + 1).is_none()
+    let .Some(e) = Experiment.new(7u64, std.u64.MAX, std.u64.MAX, 0) else { assert false; return }
+    let last = std.u64.MAX - 1
+    assert e.replication(std.u64.MAX).is_none()
+    assert e.run_one(std.u64.MAX, trial, final_count).is_none()
+    assert !e.stream_range(last, 2, trial, final_count, { _ => assert false })
+    assert !e.stream_range(1, 0, trial, final_count, { _ => assert false })
+    let emitted: u64 = 0
+    assert e.stream_range(last, 1, trial, final_count, { r =>
+        assert r.replication.seed == 15999695513772384452 && r.replication.id == last
+        assert r.completed_steps == 0 && r.outcome == .Ok(7)
+        emitted += 1
+    })
+    assert emitted == 1
+}
+
+priv fn unreliable(start: u64, seed: u64) -> Option<Simulation<u64, u64>> {
+    if seed == replication_seed(7, 0) { return .None }
+    if seed == replication_seed(7, 1) {
+        return .Some(Simulation.new(make_world<u64>(seed, 0, 1), start, reject_second))
+    }
+    if seed == replication_seed(7, 2) {
+        let w = make_world<u64>(seed, 0, 1)
+        let _ = w.schedule(15, 0, 17)
+        return .Some(Simulation.new(move w, start, increment))
+    }
+    if seed == replication_seed(7, 3) { return trial(start, 0) }
+    if seed == replication_seed(7, 4) {
+        let sim = trial(start, seed)?
+        let _ = sim.world.schedule(15, 0, 9)?
+        sim.on_signal(reject_signal)
+        return .Some(sim)
+    }
+    if seed == replication_seed(7, 5) {
+        let sim = trial(start, seed)?
+        assert sim.step()
+        return .Some(sim)
+    }
+    if seed == replication_seed(7, 6) {
+        let sim = trial(start, seed)?
+        let _ = sim.world.schedule(5, 0, 10)?
+        assert !sim.step()
+        return .Some(sim)
+    }
+    trial(start, seed)
+}
+
+priv fn require_complete(count: u64, w: World<u64>) -> u64 {
+    assert count == 3
+    count
+}
+
+test "failed factories and callbacks never project a partial tick or poison later replications" {
+    let .Some(e) = Experiment.new(0u64, 7, 8, 3) else { assert false; return }
+    let results = e.run(unreliable, require_complete)
+    assert results.len() == 8
+    assert results[0].outcome == .Err(.Initialization)
+    assert results[1].outcome == .Err(.Simulation(.StepRejected)) && results[1].completed_steps == 1
+    assert results[2].outcome == .Err(.Simulation(.UnhandledSignal(17))) && results[2].completed_steps == 1
+    assert results[3].outcome == .Err(.Initialization)
+    assert results[4].outcome == .Err(.Simulation(.SignalRejected(9))) && results[4].completed_steps == 1
+    assert results[5].outcome == .Err(.Initialization)
+    assert results[6].outcome == .Err(.Initialization)
+    assert results[7].outcome == .Ok(3)
+    e.stream(unreliable, require_complete, { r =>
+        let expected = results[r.replication.id]
+        assert r.outcome == expected.outcome && r.completed_steps == expected.completed_steps
+    })
+}
+
+priv fn tagged_trial(config: Vec<u64>, seed: u64) -> Option<Simulation<u64, u64>> {
+    trial(config[0], seed)
+}
+
+priv fn tagged_result(n: u64, w: World<u64>) -> Vec<u64> { [n, w.seed()] }
+
+test "the configuration and final result can own data" {
+    let config: Vec<u64> = [21]
+    let .Some(e) = Experiment.new(move config, 42, 3, 1) else { assert false; return }
+    let rows = e.run(tagged_trial, tagged_result)
+    let .Ok(first) = rows[0].outcome else { assert false; return }
+    assert first[0] == 22 && first[1] == replication_seed(42, 0)
+    e.stream(tagged_trial, tagged_result, { row =>
+        let .Ok(item) = row.outcome else { assert false; return }
+        assert item[0] == 22 && item[1] == row.replication.seed
+    })
+}
+
+priv fn populated(start: u64, seed: u64) -> Option<Simulation<u64, u64>> {
+    let w = World.new<u64>(seed)
+    let _ = w.add(start)
+    .Some(Simulation.new(move w, start, increment))
+}
+
+priv fn first_handle(count: u64, w: World<u64>) -> Option<Agent<u64>> { w.agent(1) }
+
+@tag("host_id")
+test "repeating the same replication creates a new handle domain" {
+    let .Some(e) = Experiment.new(9u64, 42, 2, 0) else { assert false; return }
+    let .Some(a) = e.run_one(1, populated, first_handle) else { assert false; return }
+    let .Some(b) = e.run_one(1, populated, first_handle) else { assert false; return }
+    let .Ok(.Some(left)) = a.outcome else { assert false; return }
+    let .Ok(.Some(right)) = b.outcome else { assert false; return }
+    assert left.id() == 1 && right.id() == 1 && left != right
+    let .Some(sim) = populated(9, a.replication.seed) else { assert false; return }
+    assert left.read(sim.world).is_none() && right.read(sim.world).is_none()
+}

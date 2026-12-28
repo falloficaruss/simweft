@@ -1,5 +1,6 @@
 """Build disposable diagnostic variants without timing hooks in the library."""
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -129,10 +130,17 @@ pub struct World<T: std.Copy> {
 def variant(output, transform=None, *, library=Path("simweft")):
     with TemporaryDirectory(dir=".work") as tmp:
         root = Path(tmp)
-        shutil.copy("workspace.blood", root)
+        # A historical library only needs to implement measure's dependencies.
+        # Keep newer runners and experiments out of this disposable build.
+        members = ["simweft", "models", "examples/claims", "benchmarks"]
+        (root / "workspace.blood").write_text(
+            f"Workspace {{ members: {json.dumps(members)} }}\n"
+        )
         shutil.copytree(library, root / "simweft")
-        for folder in ("models", "examples/claims", "harness", "benchmarks"):
-            shutil.copytree(folder, root / folder)
+        for folder in members[1:]:
+            shutil.copytree(
+                folder, root / folder, ignore=shutil.ignore_patterns("replications")
+            )
         if transform is not None:
             transform(root)
         subprocess.run(

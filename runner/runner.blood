@@ -1,0 +1,116 @@
+namespace runner
+
+// Internal transport. MAX cannot be a valid zero-based replication ID.
+@derive(Copy)
+priv struct Request { root: u64, count: u64, steps: u64, id: u64 }
+
+priv struct Entry {
+    model: str,
+    version: str,
+    run: fn(Request, [u8], mut std.json.Writer) -> (),
+    defaults: Option<fn(mut std.json.Writer) -> ()> = .None,
+}
+
+priv fn failure(mut w: std.json.Writer, cause: simweft.ExperimentFailure) {
+    w.key("error")
+    w.begin_object()
+    match cause {
+        .Initialization => w.field_str("code", "initialization"),
+        .Simulation(reason) => match reason {
+            .ClockExhausted => w.field_str("code", "clock_exhausted"),
+            .StepRejected => w.field_str("code", "step_rejected"),
+            .SignalRejected(signal) => {
+                w.field_str("code", "signal_rejected")
+                w.field_u64("signal", signal)
+            }
+            .UnhandledSignal(signal) => {
+                w.field_str("code", "unhandled_signal")
+                w.field_u64("signal", signal)
+            }
+        }
+    }
+    w.end_object()
+}
+
+priv fn evaluate<C: std.Json, T: std.Copy, M, R: std.Json>(
+    request: Request, params: [u8], mut w: std.json.Writer,
+    validate: fn(C) -> Option<str>,
+    create: fn(C, u64) -> Option<simweft.Simulation<T, M>>,
+    project: fn(M, simweft.World<T>) -> R) {
+    let config = std.json.decode_bytes<C>(params) ?? {
+        w.field_str("invalid", "parameters do not match the registered model")
+        return
+    }
+    if validate(config) is .Some(message) {
+        w.field_str("invalid", message)
+        return
+    }
+    if request.steps > std.u64.MAX / simweft.TICK {
+        w.field_str("invalid", "steps exceed the simulation clock")
+        return
+    }
+    if request.id == std.u64.MAX {
+        // The host checks that decoding preserved every supplied parameter.
+        w.field("parameters", config)
+        return
+    }
+    let .Some(e) = simweft.Experiment.new(move config, request.root, request.count, request.steps) else {
+        w.field_str("invalid", "replications must be positive")
+        return
+    }
+    let .Some(row) = e.run_one(request.id, create, project) else {
+        w.field_str("invalid", "replication ID out of range")
+        return
+    }
+    w.field_u64("replication_id", row.replication.id)
+    w.field_str("seed_algorithm", simweft.SEED_VERSION)
+    w.field_str("seed", "${row.replication.seed}")
+    w.field_u64("completed_steps", row.completed_steps)
+    match row.outcome {
+        .Ok(result) => {
+            w.field_str("status", "ok")
+            w.field("result", result)
+        }
+        .Err(cause) => {
+            w.field_str("status", "failed")
+            failure(mut w, cause)
+        }
+    }
+}
+
+priv fn write(w: std.json.Writer, mut out: [u8]) -> u32 {
+    let src = w.view_of()
+    if src.len() > out.len() { return 0 }
+    for i in 0..src.len() { out[i] = src[i] }
+    src.len().to_u32()
+}
+
+@export("experiment_models")
+pub fn experiment_models(mut out: [u8]) -> u32 {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for entry in registry() {
+        w.begin_object()
+        w.field_str("model", entry.model)
+        w.field_str("model_version", entry.version)
+        if entry.defaults is .Some(defaults) {
+            w.key("default_parameters")
+            defaults(mut w)
+        }
+        w.end_object()
+    }
+    w.end_array()
+    write(w, mut out)
+}
+
+@export("experiment")
+pub fn experiment(index: u32, root: u64, count: u64, steps: u64, id: u64, params: [u8], mut out: [u8]) -> u32 {
+    let entries = registry()
+    if index.to_u64() >= entries.len() { return 0 }
+    let run = entries[index.to_u64()].run
+    let w = std.json.Writer.new()
+    w.begin_object()
+    run(Request { root, count, steps, id }, params, mut w)
+    w.end_object()
+    write(w, mut out)
+}

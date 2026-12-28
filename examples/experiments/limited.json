@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "limited",
+  "model": "limited",
+  "model_version": "1",
+  "parameters": {
+    "count": 256
+  },
+  "root_seed": "42",
+  "replications": 100,
+  "steps": 1024
+}
