@@ -79,9 +79,12 @@ def verify_examples(run, folder=EXAMPLES, target=None):
         path = folder / f"{name}.json"
         spec = json.loads(path.read_text())
         entries = list(cases(spec))
-        summary = dict(
-            name=spec["name"], cases=len(entries), replications=100, simulations=count
-        )
+        summary = {
+            "name": spec["name"],
+            "cases": len(entries),
+            "replications": 100,
+            "simulations": count,
+        }
         same(summary, json.loads(run("sweep", "validate", path)), name + " totals")
         same(jsonl(entries), run("sweep", "list", path), name + " case order")
         rows = list(expected_rows(spec, entries, target))
@@ -107,9 +110,10 @@ def verify_examples(run, folder=EXAMPLES, target=None):
             )
         case = entries[-1]["case_id"]
         args = ("sweep", "run", path, "--case", case)
-        same(jsonl(rows[-83:-82]), run(*args, "--replication", 17), name + " one run")
+        selected = [row for row in rows if row["case_id"] == case]
+        same(jsonl(selected[17:18]), run(*args, "--replication", 17), name + " one run")
         same(
-            jsonl(rows[-84:-81]),
+            jsonl(selected[16:19]),
             run(*args, "--start", 16, "--limit", 3),
             name + " range",
         )
@@ -120,7 +124,10 @@ def verify_examples(run, folder=EXAMPLES, target=None):
 
 def command(*args, status=0):
     result = subprocess.run(
-        [".work/bin/simweft", *map(str, args)], capture_output=True, timeout=120
+        [".work/bin/simweft", *map(str, args)],
+        check=False,
+        capture_output=True,
+        timeout=120,
     )
     same(status, result.returncode, f"{args} {result.stderr!r}")
     return result.stdout
@@ -213,7 +220,83 @@ def check_shortcuts(run, work, experiments):
     print("One-line, saved, paired, extended and reordered sweeps agree")
 
 
+def check_invalid(run, work):
+    path = work / "invalid sweep.json"
+    out = work / "keep.jsonl"
+    out.write_bytes(b"previous results\n")
+    grid = json.loads((EXAMPLES / "queue.json").read_text())
+    named = json.loads((EXAMPLES / "policies.json").read_text())
+    item = named["cases"][0]
+    for spec in (
+        dict(grid, extra=1),
+        dict(grid, schema_version=2),
+        dict(grid, replications=0),
+        dict(grid, root_seed="01"),
+        dict(grid, replications=MAX_U64),
+        dict(grid, grid={}),
+        dict(grid, grid={"initial": [0], "capacity": []}),
+        dict(grid, grid={"initial": [1, 1], "capacity": [3]}),
+        dict(grid, grid={"initial": 0, "capacity": [3]}),
+        dict(grid, grid={"initial": [0, 4], "capacity": [2]}),
+        dict(grid, grid={"initial": [0], "capacity": [2], "typo": [1]}),
+        dict(grid, grid={str(i): [1, 2] for i in range(64)}),
+        dict(named, grid=grid["grid"]),
+        dict(named, cases=[]),
+        dict(named, cases=[item, item]),
+        dict(named, cases=[dict(item, case_id=" ")]),
+        dict(named, cases=[dict(item, extra=1)]),
+        dict(named, cases=[item, dict(item, case_id="bad", model_version="2")]),
+    ):
+        path.write_text(encode(spec))
+        for action in ("create", "run"):
+            data = run("sweep", action, path, "--output", out, status=2)
+            same(b"", data, "no partial output")
+            same(b"previous results\n", out.read_bytes(), "untouched results")
+    path.write_text(encode(grid))
+    for args in [
+        (path, "--case", "0"),
+        (path, "--replication", 100),
+        (path, "--start", 98, "--limit", 3),
+        (path, "--replication", 0, "--start", 0),
+        (path, "--model", "queue"),
+        ("--model", "wealth"),
+        ("--model", "wealth", "--vary", "count="),
+        ("--model", "wealth", "--vary", "count=2", "--vary", "count=3"),
+        ("--model", "wealth", "--vary", "count=1,2.5"),
+    ]:
+        run("sweep", "run", *args, "--output", out, status=2)
+        same(b"previous results\n", out.read_bytes(), "invalid selection")
+    # An invalid later case must block even a request for a valid earlier case.
+    path.write_text(encode(dict(grid, grid={"capacity": [1], "initial": [0, 2]})))
+    run(
+        "sweep",
+        "run",
+        path,
+        "--case",
+        "capacity=1,initial=0",
+        "--output",
+        out,
+        status=2,
+    )
+    same(b"previous results\n", out.read_bytes(), "unselected invalid case")
+    a, b = work / "a.json", work / "b.json"
+    settings = json.loads(Path("examples/experiments/wealth.json").read_text())
+    a.write_text(encode(settings))
+    for changed in ({"root_seed": "43"}, {"replications": 99}, {"steps": 0}):
+        b.write_text(encode(dict(settings, name="other", **changed)))
+        run("sweep", "create", a, b, status=2)
+    b.write_text(encode(dict(settings, name="other", model="limited")))
+    alias = work / "linked comparison input"
+    alias.symlink_to(b.resolve())
+    original = b.read_bytes()
+    for action in ("create", "run"):
+        run("sweep", action, a, b, "--output", alias, status=2)
+        same(original, b.read_bytes(), "comparison input alias")
+    print("Sweep validation protected previous results and all source files")
+
+
 if __name__ == "__main__":
     verify_examples(paired)
     with TemporaryDirectory(dir=".work") as temp:
         check_shortcuts(paired, Path(temp), Path("examples/experiments"))
+        check_invalid(command, Path(temp))

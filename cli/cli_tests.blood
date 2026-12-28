@@ -81,3 +81,44 @@ test "comparison follows reference order and pinpoints array differences above 2
     assert difference(a, c) == .Some(".agents[0].id expected 9007199254740992, got 9007199254740993")
     assert difference(b, c) == .Some(".seed expected 5, got 6")
 }
+
+// Keep parser tests portable. The real registry links factories that create
+// host identity domains, so the VM supplies only a validation reply.
+priv fn sample_registry() -> Vec<Model> {
+    [Model { model: "queue", model_version: "1",
+        default_parameters: .Some(std.json.Value.parse("{\"initial\":3,\"capacity\":32}") ?? .Null) }]
+}
+
+priv fn validation_reply(job: Job, id: u64) -> Result<str, Problem> {
+    assert id == std.u64.MAX
+    if job.params == "{\"capacity\":2,\"initial\":4}" { return .Ok("{\"invalid\":\"too full\"}") }
+    .Ok("{\"parameters\":${job.params}}")
+}
+
+test "one-line sweeps inherit defaults and identify the selected configuration" {
+    let args: Vec<str> = ["sweep", "run", "--model", "queue", "--vary", "capacity=8,16",
+        "--case", "capacity=16,initial=3", "--replication", "1"]
+    let .Sweep(s) = cli.parse<Command>(args)? else { assert false; return }
+    let .Run(_, selected, options) = s else { assert false; return }
+    let catalog = sample_registry()
+    let input = sweep_input(s)
+    let v = varied(direct_base(input.options, catalog, true)?, input.vary)?
+    let plan = sweep_plan(v)?
+    assert plan.count == 2 && plan.replications == 10 && plan.simulations == 20
+    let range = validate_cases(plan, catalog, selected.case, validation_reply)?
+    assert range.start == 1 && range.end == 2
+    let ids = selection(options, plan.replications)?
+    assert ids.start == 1 && ids.end == 2
+}
+
+test "sweep validation finds a bad later case even for a valid selection" {
+    let args: Vec<str> = ["sweep", "validate", "--model", "queue",
+        "--vary", "initial=0,4", "--vary", "capacity=2"]
+    let .Sweep(s) = cli.parse<Command>(args)? else { assert false; return }
+    let catalog = sample_registry()
+    let input = sweep_input(s)
+    let plan = sweep_plan(varied(direct_base(input.options, catalog, true)?, input.vary)?)?
+    let result = try validate_cases(plan, catalog, .Some("capacity=2,initial=0"), validation_reply)
+    let .Err(problem) = result else { assert false; return }
+    assert problem.code == 2 && problem.message.contains("capacity=2,initial=4")
+}

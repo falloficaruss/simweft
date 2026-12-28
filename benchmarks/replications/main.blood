@@ -36,6 +36,36 @@ priv fn stream(n: u64, steps: u64, reps: u64) -> Option<u64> {
     .Some(sum)
 }
 
+// A ten-level wealth grid. Weight by population as well as local replication
+// ID so assigning an observation to a different case changes the checksum.
+priv fn separate(first: u64, steps: u64, reps: u64) -> Option<u64> {
+    let sum: u64 = 0
+    for n in first..(first + 10) {
+        sum += n * stream(n, steps, reps)?
+    }
+    .Some(sum)
+}
+
+priv fn population(move point: simweft.SweepPoint<u64>) -> Option<u64> { point.get("count") }
+
+priv fn sweep(first: u64, steps: u64, reps: u64) -> Option<u64> {
+    let counts = Vec.new<u64>()
+    for n in first..(first + 10) { counts.push(n) }
+    let axes: Vec<simweft.SweepAxis<u64>> = [simweft.SweepAxis { name: "count", values: move counts }]
+    let grid = simweft.Sweep.grid(move axes, population, 42, reps, steps)?
+    let sum: u64 = 0
+    let completed: u64 = 0
+    grid.stream(create, checksum, { row =>
+        if row.result.outcome is .Ok(value) {
+            let n = first + completed / reps
+            sum += n * (row.result.replication.id + 1) * value
+            completed += 1
+        }
+    })
+    if completed != grid.run_count() { return .None }
+    .Some(sum)
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 4 { return 2 }
@@ -43,9 +73,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let steps = std.num.parse_u64(args[2]) ?? return 2
     let reps = std.num.parse_u64(args[3]) ?? return 2
     if n == 0 || n > 256 || steps > 1024 || reps == 0 || reps > 100000 { return 2 }
-    if args[0] != "manual" && args[0] != "stream" { return 2 }
-    let run: fn(u64, u64, u64) -> Option<u64> = manual
-    if args[0] == "stream" { run = stream }
+    let run: fn(u64, u64, u64) -> Option<u64> = match args[0] {
+        "manual" => manual,
+        "stream" => stream,
+        "separate" if n <= 247 && reps <= 10000 => separate,
+        "sweep" if n <= 247 && reps <= 10000 => sweep,
+        _ => return 2,
+    }
     let start = measure.mark()
     let _ = run(n, steps, 1) ?? return 1
     let ready = measure.mark()

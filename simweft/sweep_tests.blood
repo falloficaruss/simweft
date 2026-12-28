@@ -120,3 +120,14 @@ test "grid addresses are unambiguous and independent of axis order, values and b
         assert a.result.replication == b.result.replication && a.result.outcome == b.result.outcome
     }
 }
+
+test "a large Cartesian product can address its last point without materializing preceding cases" {
+    let axes = Vec.new<SweepAxis<u64>>()
+    for i in 0u64..40 { axes.push(SweepAxis { name: "field$i", values: [7, 2] }) }
+    let .Some(grid) = SweepGrid.new(move axes, { n => "$n" }) else { assert false; return }
+    assert grid.len() == 1099511627776
+    let .Some(last) = grid.point(grid.len() - 1) else { assert false; return }
+    assert last.fields.len() == 40 && last.get("field39") == .Some(2)
+    assert grid.index_of(last.case_id) == .Some(grid.len() - 1)
+    assert grid.index_of("field1=2").is_none() && grid.point(grid.len()).is_none()
+}

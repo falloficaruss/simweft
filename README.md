@@ -6,7 +6,7 @@ Start with fixed steps. A single event clock also lets you change a rule between
 
 ## Run your first model
 
-The standalone `simweft` executable runs on Linux x86-64 with glibc 2.34 or newer. Native runs need no Python, Node.js or compiler. If you have the local release archive and its checksum, run these commands from their directory.
+The default standalone `simweft` build targets Linux x86-64-v3 with glibc 2.34 or newer. Native runs need no Python, Node.js or compiler. If you have the local release archive and its checksum, run these commands from their directory.
 
 ```sh
 sha256sum --check simweft-0.1.0-linux-x86_64.tar.gz.sha256
@@ -30,7 +30,7 @@ On Ubuntu 24.04 x86-64, install Bash, curl, GNU tar, gzip, dpkg, coreutils, sed 
 
 Bootstrap verifies pinned archives and installs Blood, Clang 18 and the WebAssembly linker under `.tools/`. It uses compatible system LLVM libraries when available. Blood also uses the user's compiler cache. Once set up, the driver runs offline. `./lab dist` writes the archive and its SHA-256 file to `.work/dist/`.
 
-The remaining examples use the source checkout. `./lab run`, `./lab experiment` and `./lab compare` build and invoke the same executable. In an extracted archive, replace `./lab` with `./bin/simweft` and create `.work/` for any output files.
+The remaining examples use the source checkout. `./lab run`, `./lab experiment`, `./lab sweep` and `./lab compare` build and invoke the same executable. In an extracted archive, replace `./lab` with `./bin/simweft` and create `.work/` for any output files.
 
 ### Read the trace
 
@@ -83,6 +83,26 @@ The example runs 100 worlds of 256 agents for 1,024 steps each. ID 17 uses seed 
 
 The [experiment guide](examples/experiments/README.md) covers direct commands, reusable files, replay, typed Blood calls and registering a new model. The [queue example](examples/queue/desk.blood) defines its own parameters and observation in a separate package.
 
+## Sweep parameters and compare policies
+
+Try three population sizes in one command. Each size gets the same ten seeds.
+
+```sh
+./lab sweep run --model wealth --vary count=16,32,64
+```
+
+Repeat `--vary` to combine parameters. Save a study once, check its size, then run one case or all of them.
+
+```sh
+./lab sweep create --model queue --vary capacity=16,32 --vary initial=0,2,4 --output .work/desks.json
+./lab sweep validate .work/desks.json
+./lab sweep list .work/desks.json
+./lab sweep run .work/desks.json --case capacity=16,initial=2 --replication 0
+./lab sweep run .work/desks.json --output .work/desks.jsonl
+```
+
+For a paired comparison, run `./lab sweep run examples/sweeps/policies.json --replication 17`. All three policies start with seed `9140336935745592861`. The [sweep guide](examples/sweeps/README.md) explains the results, how to reuse existing experiment files and how to handle failed runs.
+
 ## Reproduce a run
 
 To compare native and WebAssembly traces, install Node.js 18+ with WebAssembly support. The development tests, independent comparison tools and benchmarks also use Python 3.11+. Release checks use `readelf` from binutils.
@@ -105,11 +125,12 @@ Each of the five scenarios runs under 24 configurations, for 1,490 reference sna
 | `./lab build` | Build `.work/bin/simweft`, its WebAssembly companions, native test libraries and C headers |
 | `./lab dist` | Package the executable, optional WebAssembly support, examples, usage guide and checksums |
 | `./lab verify-cli` | Relocate the archive, exercise both backends and register a model in a disposable workspace |
-| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories and experiment records |
+| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories, experiments and sweeps |
 | `./lab browser` | Use headless Chromium for the WebAssembly comparison |
 | `./lab mesa` | Include the separate Mesa controls |
 | `./lab bench --trials 9` | Measure native storage layouts and all three models with GNU time available at `/usr/bin/time` |
 | `./lab bench-experiment` | Compare streaming replications with a manual loop, checking both against standalone traces |
+| `./lab bench-experiment --sweep` | Measure a typed grid against ten separate experiment loops through 100,000 simulations |
 | `./lab bench-cli` | Measure startup, throughput and peak memory against the M2.1 launcher from Git |
 | `./lab profile` | Time proposal, resolution, validation, commit and alliance work in an isolated native build |
 | `./lab scale --sizes 1000 10000` | Measure iteration, population churn, grid moves and membership queries |
@@ -126,7 +147,7 @@ For `mesa` and `all`, supply Git, a separate Mesa checkout and a Python environm
 
 - [`simweft/`](simweft/README.md) contains the modelling API. Its interfaces are experimental.
 - [`examples/claims/`](examples/claims/), [`examples/queue/`](examples/queue/) and [`models/`](models/) are ordinary consumers of the package.
-- [`cli/`](cli/) contains the Blood executable for traces, experiments and comparison.
+- [`cli/`](cli/) contains the Blood executable for traces, experiments, sweeps and comparison.
 - [`runner/`](runner/) registers models and their final observations for the experiment CLI.
 - [`harness/`](harness/) owns the test exports and JSON snapshots. The library has no host bindings.
 - [`tools/`](tools/) contains the host adapters and verification code. [`benchmarks/`](benchmarks/) measures updates separately from trace generation.

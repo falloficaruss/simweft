@@ -5,6 +5,7 @@ from pathlib import Path
 
 from verify import encode_requests, verify
 from verify_experiments import verify_experiments
+from verify_sweeps import command, verify_examples
 
 try:
     from playwright.sync_api import sync_playwright
@@ -59,6 +60,7 @@ def main():
 
             try:
                 verify_experiments(experiment, run)
+                verify_examples(command, target=experiment)
             finally:
                 page.evaluate("runner.close()")
         finally:

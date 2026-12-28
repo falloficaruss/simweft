@@ -37,6 +37,7 @@ Usage: ./lab COMMAND [OPTIONS]
   compare A B        Locate the first differing field in two JSONL traces
   bench              Run interleaved native benchmarks [--trials 9]
   bench-experiment   Compare replication streams with a manual loop [--trials 9]
+                     Add --sweep to compare ten populations with separate experiments
   bench-cli          Compare the standalone CLI with M2.1 [--backend native|wasm]
   profile            Time execution phases in an isolated build [--trials 9]
   scale              Run the synthetic scaling matrix [--help for workloads]
@@ -162,10 +163,10 @@ case "$action" in
         build_all
         python3 tools/verify.py verify
         python3 tools/verify_experiments.py
+        python3 tools/verify_sweeps.py
         ;;
     browser)
-        modules
-        runner_modules
+        build_all
         interpreter=${BROWSER_PYTHON:-python3}
         if [[ -z "${BROWSER_PYTHON:-}" ]] && ! python3 -c 'import playwright' 2>/dev/null; then
             fallback=${MESA_PYTHON:-"$HOME/miniforge3/envs/mesa/bin/python"}

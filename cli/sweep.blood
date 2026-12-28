@@ -119,12 +119,7 @@ priv fn validate_cases(plan: SweepPlan, catalog: Vec<Model>, only: Option<str>,
 
 priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64) -> Result<str, Problem> from {})
     needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
-    let source = match s {
-        .Create(input, _) => sweep_source(input, catalog)?,
-        .List(input) => sweep_source(input, catalog)?,
-        .Validate(input) => sweep_source(input, catalog)?,
-        .Run(input, _, _) => sweep_source(input, catalog)?,
-    }
+    let source = sweep_source(sweep_input(s), catalog)?
     let plan = sweep_plan(source)?
     let only: Option<str> = if s is .Run(_, filter, _) { filter.case.clone() } else { .None }
     let cases = validate_cases(plan, catalog, only, send)?

@@ -1,5 +1,14 @@
 namespace simweft_cli
 
+priv fn sweep_input(s: Sweeps) -> view SweepInput {
+    match s {
+        .Create(input, _) => input,
+        .List(input) => input,
+        .Validate(input) => input,
+        .Run(input, _, _) => input,
+    }
+}
+
 // Normalize shortcuts into the same reusable file that "sweep create" prints.
 priv fn sweep_source(s: SweepInput, catalog: Vec<Model>) -> std.json.Value
     needs { std.sys.Fs } fails { Problem } {

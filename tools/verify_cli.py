@@ -13,6 +13,7 @@ from experiment import MAX_U64, Prepared, decode, encode, registry, selection
 from experiment_host import NativeRunner
 from native import Native
 from verify import MODELS, maximum_count, same
+from verify_sweeps import check_invalid, check_shortcuts, verify_examples
 
 
 class Installation:
@@ -116,6 +117,11 @@ def isolation(app):
         ["experiment", "models"],
         ["experiment", "validate"],
         ["experiment", "run"],
+        ["sweep"],
+        ["sweep", "create"],
+        ["sweep", "validate"],
+        ["sweep", "list"],
+        ["sweep", "run"],
     ]:
         if b"Usage:" not in app.run(*cmd, "--help"):
             raise AssertionError(f"missing help for {cmd}")
@@ -129,6 +135,7 @@ def isolation(app):
         ("run", "claims"),
         ("experiment", "models"),
         ("experiment", "run", "--model", "queue"),
+        ("sweep", "run", "--model", "wealth", "--vary", "count=4,8"),
     ]:
         same(app.run(*args), app.run(*args, executable=single), "standalone executable")
         same(
@@ -435,6 +442,35 @@ priv fn stock(request: Request, params: [u8], mut w: std.json.Writer) {
         2,
     )
     custom.run(*args, status=2, error="requires --parameters")
+    # Supply a complete grid to a model without registered defaults.
+    sweep = (
+        "sweep",
+        *args[1:],
+        "--vary",
+        "units=5,1,0",
+        "--vary",
+        'product="a,b","🍉"',
+        "--replications",
+        2,
+    )
+    rows = list(map(json.loads, custom.paired(*sweep, status=1).splitlines()))
+    same(12, len(rows), "custom grid")
+    same('product="a%2Cb",units=5', rows[0]["case_id"], "escaped case ID")
+    same(
+        {"remaining": 3, "product": "🍉"}, rows[6]["result"], "custom sweep projection"
+    )
+    same(
+        rows[0],
+        json.loads(
+            custom.paired(*sweep, "--case", rows[0]["case_id"], "--replication", 0)
+        ),
+        "custom sweep replay",
+    )
+    same(
+        ["ok", "step_rejected", "initialization"],
+        [row.get("error", {}).get("code", "ok") for row in rows[:6:2]],
+        "custom sweep failures",
+    )
     # Larger than a typical Linux pipe. Both requests and replies may be split.
     product = "stock-" * 12000
     params = encode({"units": 5, "product": product})
@@ -471,6 +507,10 @@ def main():
         traces(app)
         experiments(app)
         invalid_input(app)
+        examples = app.exe.parents[1] / "examples"
+        verify_examples(app.paired, examples / "sweeps")
+        check_shortcuts(app.paired, app.work, examples / "experiments")
+        check_invalid(app.run, app.work)
         registration(app, tmp)
 
 

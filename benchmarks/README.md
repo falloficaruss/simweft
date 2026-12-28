@@ -32,6 +32,16 @@ The initialization phase runs one untimed replication relative to the comparison
 
 The default is nine measured trials each at 1, 100, 1,000 and 10,000 replications. The driver accepts batch sizes up to 100,000 and limits each measured process to 90 seconds. Small timing differences can come from process scheduling or CPU frequency changes. This benchmark measures native typed calls on one model. Use separate measurements for host throughput or the memory cost of collecting all results.
 
+## Measuring parameter sweeps
+
+```sh
+./lab bench-experiment --sweep --trials 9 --replications 1 10 100 1000 10000
+```
+
+Each size is the number of replications **per configuration**. The ten wealth populations from 8 through 17 give 10 through 100,000 simulations. Both variants use root seed 42, eight steps and the same projected sum. One constructs and streams a typed grid. The other streams ten separate experiments. Each case restarts at replication ID zero. The checksum weights the observation by both population and ID plus one and is checked against independently seeded traces.
+
+Both paths warm up once per configuration before measuring. The sweep interval includes construction, validation, point generation and streaming. The report in `.work/sweep-benchmark.json` includes raw samples, throughput, peak RSS, allocation counts and bytes. A ratio above one means the sweep took longer. All IDs here fit in Blood's inline string storage. Longer labels can incur additional copying. This workload excludes CLI serialization and WebAssembly transport.
+
 ## Comparing releases
 
 ### Standalone command line

@@ -109,6 +109,56 @@ Each `ReplicationResult<R>` has `replication.id`, `replication.seed`, `completed
 
 The [queue tests](../examples/queue/desk_tests.blood) show collection, replay and streaming using a model package with no CLI dependency. The [experiment guide](../examples/experiments/README.md) also shows how to register that model for native and WebAssembly runs.
 
+## Sweep a model
+
+For the shortest route, try `./lab sweep run --model wealth --vary count=16,32,64`. The [sweep guide](../examples/sweeps/README.md) explains saved grids and comparisons across registered models.
+
+In Blood, use [`Sweep<C>`](sweep.blood) with the same factory and projection as an experiment. For hand-picked settings, give each case a stable ID. This example runs inside the [queue package](../examples/queue/desk.blood).
+
+```blood
+@tag("host_id")
+test "compare two service desks" {
+    let cases: Vec<simweft.SweepCase<Parameters>> = [
+        simweft.SweepCase { case_id: "small", config: Parameters { initial: 2, capacity: 8 } },
+        simweft.SweepCase { case_id: "large", config: Parameters { initial: 2, capacity: 32 } },
+    ]
+    let .Some(s) = simweft.Sweep.new(move cases, 42, 100, 16) else { assert false; return }
+    let .Some(row) = s.run_one("large", 17, create, measure) else { assert false; return }
+    assert row.result.replication.seed == 9140336935745592861
+}
+```
+
+For a Cartesian product, give each numeric axis a name and a list of unsigned values. A deterministic function translates each point to a typed configuration. Return `.None` to reject an invalid combination before running simulations.
+
+```blood
+priv fn grid_settings(move point: simweft.SweepPoint<u64>) -> Option<Parameters> {
+    let p = Parameters { initial: point.get("initial")?, capacity: point.get("capacity")? }
+    if validate(p).is_some() { return .None }
+    .Some(p)
+}
+
+@tag("host_id")
+test "vary both queue parameters" {
+    let axes: Vec<simweft.SweepAxis<u64>> = [
+        simweft.SweepAxis { name: "initial", values: [0, 2, 4] },
+        simweft.SweepAxis { name: "capacity", values: [8, 16, 32] },
+    ]
+    let .Some(s) = simweft.Sweep.grid(move axes, grid_settings, 42, 100, 16) else { assert false; return }
+    assert s.case_count() == 9 && s.run_count() == 900
+    let failed: u64 = 0
+    s.stream(create, measure, { row =>
+        if row.result.outcome is .Err(_) { failed += 1 }
+    })
+    assert failed == 17
+}
+```
+
+The [executable example](../examples/queue/desk_tests.blood) checks the grid against a directly seeded desk. The builder runs once per point during validation and again when a configuration is requested. Keep it free of side effects. The grid retains its axes and constructs points on demand. Named cases accept any cloneable configuration with a shared factory and projection. For other axis types, [`SweepGrid.new(axes, label)`](sweep_grid.blood) supports lazy traversal with a unique string label per value.
+
+- `case_at(index)` returns a configuration and stable case ID. Use the ID for replay because indices can change when a sweep grows.
+- `run_one(case_id, id, create, project)` returns a `SweepResult` with `case_id` and a complete `ReplicationResult` in `result`. Unknown addresses return `.None`. `experiment(case_id)` gives the selected fixed experiment.
+- `stream_range(start, count, create, project, emit)` visits the same range in every case, returning false for invalid ranges. `stream` visits every ID. `run` collects all results in a vector.
+
 ## Planning larger runs
 
 Use `w.each` for a single pass and `w.agents()` when a selection must survive changes to the world. Keep phase buffers on the model so later steps can reuse them. The engine chooses how to visit rows, update cells and find group members internally. These choices preserve the same ID order and simultaneous conflict rules.

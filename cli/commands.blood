@@ -16,10 +16,7 @@ priv fn batches(batch: Batch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process
         .Fixed(.Models(target)) => use_wasm(target)?,
         .Fixed(.Validate(settings)) => use_wasm(settings.options.target)?,
         .Fixed(.Run(settings, _)) => use_wasm(settings.options.target)?,
-        .Sweep(.Create(s, _)) => use_wasm(s.options.target)?,
-        .Sweep(.Validate(s)) => use_wasm(s.options.target)?,
-        .Sweep(.List(s)) => use_wasm(s.options.target)?,
-        .Sweep(.Run(s, _, _)) => use_wasm(s.options.target)?,
+        .Sweep(s) => use_wasm(sweep_input(s).options.target)?,
     }
     if !wasm {
         drive(batch, runner.catalog(), native_request)?
