@@ -1,0 +1,104 @@
+namespace models
+
+@derive(Copy, Eq, Show)
+pub struct Wallet { pub coins: u64 }
+
+@derive(Copy)
+priv struct Move { actor: simweft.Agent<Wallet>, cell: u64 }
+
+@derive(Copy)
+priv struct Offer { donor: simweft.Agent<Wallet>, recipient: simweft.Agent<Wallet> }
+
+@derive(Copy, Eq)
+pub enum Receipts { All, One }
+
+@derive(Copy)
+priv struct Settlement { income: u64, cost: u64, winner: u64 }
+
+pub struct Wealth {
+    pub rule: Receipts,
+    priv movement: simweft.Phase<Wallet, Move>,
+    priv exchange: simweft.Phase<Wallet, Offer>,
+    priv accounts: Vec<Settlement>,
+}
+
+priv fn Wallet.destination(wallet: Wallet, a: simweft.Agent<Wallet>, w: simweft.World<Wallet>) -> Option<Move> {
+    .Some(Move { actor: a, cell: a.choose_neighbour(w, 1)? })
+}
+
+priv fn Wallet.offer(wallet: Wallet, donor: simweft.Agent<Wallet>, w: simweft.World<Wallet>) -> Option<Offer> {
+    if wallet.coins == 0 { return .None }
+    .Some(Offer { donor, recipient: donor.cellmate(w, 2)? })
+}
+
+// Aggregate both sides of every accepted transfer. A coin earned in this
+// phase can only finance an offer in a later phase.
+priv fn settle(w: simweft.World<Wallet>, rule: Receipts, offers: [Offer],
+    mut accounts: Vec<Settlement>, mut changes: simweft.Changes<Wallet>) -> bool {
+    let empty = Settlement { income: 0, cost: 0, winner: std.u64.MAX }
+    if accounts.len() < w.next_id() {
+        accounts = Vec.filled<Settlement>(w.next_id(), empty)
+    } else {
+        for entry in mut accounts { entry = empty }
+    }
+    if rule == .One {
+        for gift in offers {
+            let id = gift.recipient.id()
+            if gift.donor.id() < accounts[id].winner { accounts[id].winner = gift.donor.id() }
+        }
+    }
+    for gift in offers {
+        let dst = gift.recipient.id()
+        let src = gift.donor.id()
+        if rule == .One && accounts[dst].winner != src { continue }
+        accounts[src].cost += 1
+        accounts[dst].income += 1
+    }
+    w.each { a, wallet =>
+        let entry = accounts[a.id()]
+        if entry.income != entry.cost {
+            changes.set(a, Wallet { coins: wallet.coins - entry.cost + entry.income })
+        }
+    }
+    true
+}
+
+priv fn exchange(mut w: simweft.World<Wallet>, rule: Receipts, mut phase: simweft.Phase<Wallet, Offer>,
+    mut accounts: Vec<Settlement>) -> bool {
+    w.phase(mut phase, Wallet.offer, { view, offers, changes =>
+        settle(view, rule, offers, mut accounts, mut changes)
+    })
+}
+
+priv fn wealth_step(mut model: Wealth, mut w: simweft.World<Wallet>) -> bool {
+    let moved = w.phase(mut model.movement, Wallet.destination, { _, moves, changes =>
+        for movement in moves { changes.place(movement.actor, movement.cell) }
+        true
+    })
+    moved && exchange(mut w, model.rule, mut model.exchange, mut model.accounts)
+}
+
+priv fn limit_receipts(mut model: Wealth, mut w: simweft.World<Wallet>, code: u64) -> bool {
+    if code != 1 { return false }
+    model.rule = .One
+    true
+}
+
+pub fn Wealth.new(n: u64, seed: u64, rule: Receipts) -> Option<simweft.Simulation<Wallet, Wealth>> {
+    let w = simweft.World.with_capacity<Wallet>(seed, n)
+    let grid = simweft.Grid.new(4, 4, .Torus, .None)?
+    grid.cache_neighbours()
+    if !w.install_grid(move grid) { return .None }
+    for _ in 0..n {
+        let a = w.add(Wallet { coins: 1 })
+        let cell = a.choose(w, 0, 16)?
+        let _ = w.place(a, cell)
+    }
+    let model = Wealth {
+        rule, movement: simweft.Phase.new<Wallet, Move>(),
+        exchange: simweft.Phase.new<Wallet, Offer>(), accounts: [],
+    }
+    let sim = simweft.Simulation.new(move w, move model, wealth_step)
+    sim.on_signal(limit_receipts)
+    .Some(sim)
+}

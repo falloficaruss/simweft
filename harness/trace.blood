@@ -1,0 +1,91 @@
+namespace bridge
+
+// Keep the original field order for the M0 trajectory contract.
+@derive(Copy, std.Json)
+priv struct Balance { id: u64, cell: u64, coins: u64 }
+
+@derive(std.Json)
+priv struct WealthFrame {
+    clock: simweft.Timeline, seed: u64, next_id: u64, rule: str, agents: Vec<Balance>,
+}
+
+priv fn observe_wealth(model: models.Wealth, w: simweft.World<models.Wallet>) -> str {
+    let agents = Vec.with_capacity<Balance>(w.len())
+    w.each { a, wallet =>
+        agents.push(Balance { id: a.id(), cell: a.position(w) ?? std.u64.MAX, coins: wallet.coins })
+    }
+    let rule = if model.rule == .One { "one" } else { "all" }
+    std.json.encode(WealthFrame {
+        clock: w.timeline(), seed: w.seed(), rule, next_id: w.next_id(), agents,
+    })
+}
+
+@derive(std.Json)
+priv struct PartyState { id: u64, power: u64, position: u64, level: u64, name: str }
+
+@derive(std.Json)
+priv struct LinkState { member: u64, group: u64, relation: str }
+
+@derive(std.Json)
+priv struct AllianceFrame {
+    clock: simweft.Timeline, seed: u64, next_id: u64, agents: Vec<PartyState>, edges: Vec<LinkState>,
+}
+
+priv fn observe_alliances(model: models.Alliances, w: simweft.World<models.Party>) -> str {
+    let agents = Vec.with_capacity<PartyState>(w.len())
+    w.each { a, party =>
+        agents.push(PartyState {
+            id: a.id(), power: party.power, position: party.position,
+            level: party.level, name: w.group_name(a) ?? "",
+        })
+    }
+    let edges = Vec.new<LinkState>()
+    for e in w.memberships() {
+        edges.push(LinkState { member: e.member.id(), group: e.group.id(), relation: e.relation.clone() })
+    }
+    std.json.encode(AllianceFrame {
+        clock: w.timeline(), seed: w.seed(), next_id: w.next_id(), agents, edges,
+    })
+}
+
+priv fn record<T: std.Copy, M>(mut sim: simweft.Simulation<T, M>, steps: u64, reverse: bool,
+    mut trace: std.bytes.Bytes, encode: (M, simweft.World<T>) -> str from {}) -> bool {
+    if !reverse || steps == 0 {
+        return sim.run_observed(steps) { model, w =>
+            trace.push_str(encode(model, w))
+            trace.push_byte(10)
+        }
+    }
+    for _ in 0..steps {
+        sim.world.reverse_storage()
+        let ok = sim.run_observed(1) { model, w =>
+            trace.push_str(encode(model, w))
+            trace.push_byte(10)
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+@export("simulate")
+pub fn simulate(choice: u32, seed: u64, count: u32, steps: u32, reverse: u32, mut out: [u8]) -> u32 {
+    if choice > 4 || count == 0 || count > 256 || steps > 64 || reverse > 1 { return 0 }
+    if choice == 2 && count > 64 { return 0 }
+    let n = count.to_u64()
+    let trace = std.bytes.Bytes.new()
+    let ok = if choice == 4 {
+        let sim = claims.Contest.new(n, seed) ?? return 0
+        record(mut sim, steps.to_u64(), reverse == 1, mut trace, observe_claims)
+    } else if choice == 2 {
+        let sim = models.Alliances.new(n, seed) ?? return 0
+        record(mut sim, steps.to_u64(), reverse == 1, mut trace, observe_alliances)
+    } else {
+        let sim = models.Wealth.new(n, seed, if choice == 1 { .One } else { .All }) ?? return 0
+        if choice == 3 { let _ = sim.world.schedule(15, 0, 1) }
+        record(mut sim, steps.to_u64(), reverse == 1, mut trace, observe_wealth)
+    }
+    if !ok || trace.len() > out.len() { return 0 }
+    let src = trace.view_of()
+    for i in 0..src.len() { out[i] = src[i] }
+    src.len().to_u32()
+}

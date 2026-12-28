@@ -1,0 +1,62 @@
+namespace models
+
+@tag("host_id")
+test "receipts cannot finance offers in the same decision phase" {
+    let .Some(sim) = Wealth.new(2, 42, .All) else { assert false; return }
+    let .Some(a) = sim.world.agent(1) else { assert false; return }
+    let .Some(b) = sim.world.agent(2) else { assert false; return }
+    assert sim.world.place(a, 4) && sim.world.place(b, 4)
+    assert sim.world.set(a, Wallet { coins: 2 })
+    assert sim.world.set(b, Wallet { coins: 0 })
+    assert exchange(mut sim.world, .All, mut sim.model.exchange, mut sim.model.accounts)
+    let offers = sim.model.exchange.proposals()
+    assert offers.len == 1 && offers[0].donor == a && offers[0].recipient == b
+    assert a.read(sim.world) == .Some(Wallet { coins: 1 })
+    assert b.read(sim.world) == .Some(Wallet { coins: 1 })
+}
+
+priv fn tutorial(rule: Receipts) -> Vec<u64> {
+    let sim = Wealth.new(3, 40, rule) ?? return []
+    if !sim.step() || sim.world.occupants(2).len() != 3 { return [] }
+    let balances = Vec.new<u64>()
+    sim.world.each { _, wallet => balances.push(wallet.coins) }
+    balances
+}
+
+@tag("host_id")
+test "the tutorial conflict depends on the receipt rule" {
+    assert tutorial(.All) == [2, 1, 0]
+    assert tutorial(.One) == [1, 1, 1]
+}
+
+@tag("host_id")
+test "storage perturbation and recording preserve all decisions" {
+    let .Some(sim) = Wealth.new(48, 7, .One) else { assert false; return }
+    let .Some(other) = Wealth.new(48, 7, .One) else { assert false; return }
+    for _ in 0..40 {
+        other.world.reverse_storage()
+        assert sim.step()
+        let .Some(record) = other.observe(1, { _, w =>
+            let total: u64 = 0
+            w.each { _, agent => total += agent.coins }
+            total
+        }) else { assert false; return }
+        for total in record.items() { assert total == 48 }
+        for id in 1u64..=48 {
+            let .Some(a) = sim.world.agent(id) else { assert false; return }
+            let .Some(b) = other.world.agent(id) else { assert false; return }
+            assert a.read(sim.world) == b.read(other.world)
+            assert a.position(sim.world) == b.position(other.world)
+        }
+    }
+}
+
+@tag("host_id")
+test "an event changes receipt capacity between the first two exchanges" {
+    let .Some(sim) = Wealth.new(32, 42, .All) else { assert false; return }
+    let _ = sim.world.schedule(15, 0, 1)
+    assert sim.step()
+    assert sim.world.time() == 10 && sim.model.rule == .All
+    assert sim.step()
+    assert sim.world.time() == 20 && sim.model.rule == .One
+}

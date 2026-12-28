@@ -10,11 +10,12 @@ from pathlib import Path
 from statistics import median
 
 from native import Native
+from verify import MODELS as SCENARIOS
 
 SLOTS = 262144
 ROUNDS = 16
 LAYOUTS = ("records", "columns", "sparse", "removed")
-MODELS = (("wealth", 256, 64, 1), ("alliance", 64, 64, 1))
+MODELS = (("wealth", 256, 64, 1), ("alliance", 64, 64, 1), ("claims", 256, 64, 1))
 
 
 def checksum(case, native):
@@ -25,20 +26,38 @@ def checksum(case, native):
             i + i % 1024 + (rounds + 1) * (1 + i % 7) + i // 1024 + i % 23 + i % 11
             for i in range(stride, n + 1, stride)
         )
-    model = 0 if name == "wealth" else 2
+    model = SCENARIOS.index(name)
     final = json.loads(native.run(model, 42, n, rounds).splitlines()[-1])
     if name == "wealth":
         return sum(a["id"] * (a["cell"] + 16 * a["coins"]) for a in final["agents"])
+    if name == "claims":
+        return sum(
+            a["id"] * (a["cell"] if a["wins"] is None else a["wins"])
+            for a in final["agents"]
+        )
     return sum(
         a["id"] * (a["power"] + a["position"] + a["level"]) for a in final["agents"]
     )
 
 
-def sample(case, expected):
-    command = ["/usr/bin/time", "-f", "%M", ".work/measure", *map(str, case)]
-    run = subprocess.run(
-        command, check=False, capture_output=True, text=True, timeout=90
-    )
+def sample(case, expected, binary=".work/measure", *, limit_mib=None):
+    command = [
+        "/usr/bin/time",
+        "-f",
+        "%M",
+        str(Path(binary).resolve()),
+        *map(str, case),
+    ]
+    if limit_mib is not None:
+        # Limit the child, leaving the machine and caller untouched.
+        command = ["prlimit", "--core=0", f"--as={limit_mib * 1024**2}", "--", *command]
+    # A timeout on the time(1) wrapper alone would leave its child running.
+    command = ["timeout", "--kill-after=2s", "90s", *command]
+    run = subprocess.run(command, check=False, capture_output=True, text=True)
+    if run.returncode == 124:
+        raise subprocess.TimeoutExpired(command, 90)
+    if run.returncode and limit_mib is not None and "arena_out_of_memory" in run.stderr:
+        raise MemoryError(f"Blood exhausted the {limit_mib} MiB address-space limit")
     if run.returncode:
         raise RuntimeError(f"{case} failed ({run.returncode}) {run.stderr}")
     raw = json.loads(run.stdout)
@@ -58,11 +77,43 @@ def sample(case, expected):
         <= 0
     ):
         raise RuntimeError(f"missing measurements for {case}")
+    if "timing" in raw:
+        result.update({f"{name}_ns": value for name, value in raw["timing"].items()})
     return result
 
 
 def version(*cmd):
     return subprocess.check_output(cmd, text=True).splitlines()[0]
+
+
+def binary_digest(binary):
+    return hashlib.sha256(Path(binary).read_bytes()).hexdigest()
+
+
+def environment(trials, binary=".work/measure"):
+    cpu = next(
+        line.split(":", 1)[1].strip()
+        for line in Path("/proc/cpuinfo").read_text().splitlines()
+        if line.startswith("model name")
+    )
+    return {
+        "utc": datetime.now(UTC).isoformat(),
+        "cpu": cpu,
+        "os": platform.system(),
+        "distribution": platform.freedesktop_os_release().get("PRETTY_NAME"),
+        "kernel": platform.release(),
+        "arch": platform.machine(),
+        "blood": version("blood", "--version"),
+        "build": "blood build measure.main --release",
+        "clang": version("clang", "--version"),
+        "lld": version("wasm-ld", "--version"),
+        "node": version("node", "--version"),
+        "python": platform.python_version(),
+        "warmups_per_case": 1,
+        "trials": trials,
+        "binary_sha256": binary_digest(binary),
+        "workloads": [],
+    }
 
 
 def main():
@@ -88,29 +139,7 @@ def main():
                 if trial:
                     runs[c].append(result)
 
-    cpu = next(
-        line.split(":", 1)[1].strip()
-        for line in Path("/proc/cpuinfo").read_text().splitlines()
-        if line.startswith("model name")
-    )
-    report = {
-        "utc": datetime.now(UTC).isoformat(),
-        "cpu": cpu,
-        "os": platform.system(),
-        "distribution": platform.freedesktop_os_release().get("PRETTY_NAME"),
-        "kernel": platform.release(),
-        "arch": platform.machine(),
-        "blood": version("blood", "--version"),
-        "build": "blood build measure.main --release",
-        "clang": version("clang", "--version"),
-        "lld": version("wasm-ld", "--version"),
-        "node": version("node", "--version"),
-        "python": platform.python_version(),
-        "warmups_per_case": 1,
-        "trials": args.trials,
-        "binary_sha256": hashlib.sha256(Path(".work/measure").read_bytes()).hexdigest(),
-        "workloads": [],
-    }
+    report = environment(args.trials)
     print(
         "workload     slots  live    init ms  update ms  lookup ms  peak KiB  calls  alloc bytes      steps/s"
     )

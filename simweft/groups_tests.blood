@@ -1,0 +1,294 @@
+namespace simweft
+
+test "P05 automatic reuse, disjoint names and atomic ambiguous matches" {
+    let s = make_world<u64>(42, 8, 1)
+    let a = s.add(1)
+    let b = s.add(2)
+    let c = s.add(3)
+    let first = s.group("Team", [a, a], 10)?
+    assert s.edges.len() == 1
+    let again = s.group("Team", [b, a], 11)?
+    assert first == again
+    assert first.read(s) == .Some(11)
+    let second = s.group("Team", [c], 12)?
+    assert second != first
+    let ambiguous = try {
+        let _ = s.group("Team", [a, c], 99)?
+        false
+    } catch {
+        AmbiguousGroup { .. } => true
+        _ => ?
+    }
+    assert ambiguous
+    assert s.edges.len() == 3
+    assert s.len() == 5
+    assert first.read(s) == .Some(11)
+    assert second.read(s) == .Some(12)
+    assert s.members_of(first, .None).handles == [a, b]
+    assert s.members_of(second, .None).handles == [c]
+}
+
+test "P05 relation labels, two directions and immutable snapshots" {
+    let s = make_world<u64>(42, 4, 1)
+    let a = s.add(1)
+    let home = s.group("Home", [a], 2)?
+    let work = s.group("Work", [a], 3)?
+    s.add_member(work, a, "lead")?
+    s.add_member(work, a, "lead")?
+    assert s.groups_of(a, .None).handles == [home, work]
+    assert s.groups_of(a, .Some("lead")).handles == [work]
+    assert s.members_of(work, .Some("lead")).handles == [a]
+    let before = s.snapshot(a)
+    s.remove_member(work, a, "lead")
+    assert before.len() == 3
+    assert s.snapshot(a).len() == 2
+    assert s.groups_of(a, .Some("lead")).is_empty()
+    assert s.groups_of(a, .Some("member")).handles == [home, work]
+}
+
+test "P05 cycles terminate and shortest path wins with overlapping membership" {
+    let s = make_world<u64>(42, 8, 1)
+    let a = s.add(1)
+    let b = s.add(2)
+    let c = s.add(3)
+    let squad = s.group("Squad", [a, b], 4)?
+    let team = s.group("Team", [squad, a], 5)?
+    s.add_member(squad, team, "member")?
+    s.add_member(team, c, "advisor")?
+    assert s.at_level(team, 0, .Some("member"))?.handles == [team]
+    assert s.at_level(team, 1, .Some("member"))?.handles == [a, squad]
+    assert s.at_level(team, 1, .None)?.handles == [a, c, squad]
+    assert s.at_level(team, 2, .None)?.handles == [b]
+    assert s.at_level(team, 3, .None)?.is_empty()
+}
+
+test "P05 deactivation keeps the agent, dissolution removes only its own links" {
+    let s = make_world<u64>(42, 8, 1)
+    let a = s.add(1)
+    let b = s.add(2)
+    let team = s.group("Team", [a, b], 3)?
+    let union = s.group("Union", [team, b], 4)?
+    let prior = s.deactivate(team)
+    assert prior.len() == 3
+    assert s.live(team)
+    assert s.members_of(union, .None).handles == [b]
+    s.add_member(team, a, "member")?
+    let _ = s.dissolve(team)
+    assert !s.live(team)
+    assert s.live(a)
+    assert s.snapshot(a).is_empty()
+    assert s.snapshot(b).len() == 1
+    let _ = s.dissolve(b)
+    assert s.snapshot(union).is_empty()
+    let invalid: Option<Agent<u64>> = try s.group("Team", [a, b], 5)
+    assert invalid.is_none()
+    assert (try s.add_member(union, b, "lead")).is_err()
+    assert (try s.at_level(team, 1, .None)).is_err()
+    assert s.edges.is_empty()
+    assert s.len() == 2
+}
+
+test "P01 P03 P05 a pending delivery cannot follow a removed agent into a reused row" {
+    let s = make_world<u64>(42, 4, 1)
+    let recipient = s.add(10)
+    let team = s.group("Team", [recipient], 20)?
+    let q = Clock.new()
+    let _ = q.every(10, 1, .Tick)
+    let _ = q.at(15, 1, .Signal(recipient.id()))
+    let _ = q.at(20, 0, .Signal(recipient.id()))
+    assert next_kind(mut q) == .Some(.Tick)
+    let .Some(removal) = q.next() else { assert false; return }
+    assert removal.time == 15
+    let .Signal(id) = removal.kind else { assert false; return }
+    assert id == recipient.id()
+    assert s.remove(recipient)
+    let replacement = s.add(30)
+    let .Some(delivery) = q.next() else { assert false; return }
+    let .Signal(target) = delivery.kind else { assert false; return }
+    assert target == recipient.id()
+    assert !s.set(recipient, 999)
+    assert next_kind(mut q) == .Some(.Tick)
+    assert q.now == 20
+    assert s.members_of(team, .None).is_empty()
+    assert team.read(s) == .Some(20)
+    assert replacement.read(s) == .Some(30)
+}
+
+test "P05 ordinary removal cleans incident edges and preserves a saved view" {
+    let s = make_world<u64>(42, 1, 1)
+    let a = s.add(1)
+    let b = s.add(2)
+    let group = s.group("Team", [a, b], 3)?
+    s.add_member(group, a, "lead")?
+    s.add_member(a, b, "assistant")?
+    let view = s.query_memberships(a, .Some("lead"))
+    assert view.len() == 1 && view[0].group == group
+    assert s.remove(a)
+    assert !s.remove(a)
+    assert a.read(s).is_none()
+    assert view[0].member == a && view[0].relation == "lead"
+    assert s.snapshot(a).is_empty()
+    assert s.groups_of(b, .None).handles == [group]
+    assert s.members_of(group, .None).handles == [b]
+    assert s.edges.len() == 1
+    assert s.dissolve(group).len() == 1
+    assert s.names.is_empty()
+    assert b.read(s) == .Some(2)
+    assert s.group("Team", [b], 4)?.id() > group.id()
+}
+
+test "P05 labelled overlap reuses a group and a rejected request is atomic" {
+    let s = make_world<u64>(42, 2, 1)
+    let a = s.add(1)
+    let b = s.add(2)
+    let group = s.group("Lab", [a], 7)?
+    s.add_member(group, b, "supervisor")?
+    assert s.group("Lab", [b], 8)? == group
+    assert s.snapshot(b).len() == 2
+    assert group.read(s) == .Some(8)
+    let before = s.next_id()
+    let missing = Agent<u64> { owner: 1, key: before }
+    let rejected: Option<Agent<u64>> = try s.group("Lab", [b, missing], 9)
+    assert rejected.is_none()
+    assert group.read(s) == .Some(8)
+    assert s.next_id() == before
+    assert s.snapshot(group).len() == 3
+}
+
+test "level order is by identity even when parents introduce children out of order" {
+    let w = make_world<u64>(42, 0, 1)
+    let a = w.add(0)
+    let b = w.add(0)
+    let left = w.group("Left", [b], 0)?
+    let right = w.group("Right", [a], 0)?
+    let root = w.group("Root", [left, right], 0)?
+    assert w.at_level(root, 2, .None)?.handles == [a, b]
+}
+
+test "membership order survives shuffled input, multiple labels and removals" {
+    let w = make_world<u64>(0, 0, 1)
+    let a = w.add(0)
+    let b = w.add(0)
+    let c = w.add(0)
+    let east = w.group("East", [c, b], 0)?
+    let west = w.group("West", [b, a], 0)?
+    w.add_member(west, b, "visitor")?
+    w.add_member(east, b, "leader")?
+    w.add_member(west, a, "member")?
+    w.add_member(east, a, "visitor")?
+    let all = w.memberships()
+    assert all.len() == 7
+    assert all[0].member == a && all[0].group == east && all[0].relation == "visitor"
+    assert all[1].member == a && all[1].group == west
+    assert all[2].member == b && all[2].group == east && all[2].relation == "leader"
+    assert all[3].member == b && all[3].group == east && all[3].relation == "member"
+    assert all[4].member == b && all[4].group == west && all[4].relation == "member"
+    assert all[5].member == b && all[5].group == west && all[5].relation == "visitor"
+    assert all[6].member == c && all[6].group == east
+    assert w.groups_of(b, .None).handles == [east, west]
+    assert w.first_group_of(b, .None) == .Some(east)
+    assert w.first_group_of(b, .Some("visitor")) == w.groups_of(b, .Some("visitor")).first()
+    assert w.first_group_of(b, .Some("absent")).is_none()
+    assert w.members_of(east, .None).handles == [a, b, c]
+    w.remove_member(east, b, "member")
+    assert w.groups_of(b, .Some("member")).handles == [west]
+    assert w.first_group_of(b, .Some("member")) == .Some(west)
+    assert w.groups_of(b, .Some("leader")).handles == [east]
+    assert w.remove(a)
+    assert w.members_of(east, .None).handles == [b, c]
+    assert w.groups_of(c, .None).handles == [east]
+    assert w.groups_of(west, .None).is_empty()
+}
+
+test "a foreign handle cannot join a group or reuse the matching local ID" {
+    let w = make_world<u64>(42, 0, 1)
+    let other = make_world<u64>(42, 0, 2)
+    let a = w.add(0)
+    let b = other.add(0)
+    let g = w.group("G", [a], 1)?
+    let next = w.next_id()
+    let invalid: Option<Agent<u64>> = try w.group("G", [a, b], 999)
+    assert invalid.is_none()
+    assert (try w.add_member(g, b, "guest")).is_err()
+    assert w.groups_of(b, .None).is_empty()
+    assert w.first_group_of(b, .None).is_none()
+    assert w.members_of(g, .None).handles == [a]
+    assert g.read(w) == .Some(1) && w.next_id() == next
+}
+
+test "the downward index matches canonical edges through mutations and a cycle" {
+    let w = make_world<u64>(1, INDEX_AT + 4, 5)
+    let left = w.group("Parent", [], 0)?
+    let right = w.group("Parent", [], 1)?
+    let other = make_world<u64>(1, 1, 3)
+    let foreign = other.add(0)
+    // Cross the indexing threshold, then insert smaller IDs, including labels
+    // on an existing pair. Every returned selection must remain sorted.
+    let first = w.add(0)
+    for i in 1..=INDEX_AT {
+        let a = w.add(i)
+        w.add_member(left, a, "member")?
+    }
+    assert !w.downward.is_empty()
+    w.add_member(left, first, "lead")?
+    w.add_member(right, left, "child")?
+    w.add_member(left, right, "child")?
+    assert w.group("Parent", [first], 8)? == left
+    assert w.members_of(left, .None).len() == INDEX_AT + 2
+    assert w.members_of(left, .Some("lead")).first() == .Some(first)
+    assert w.members_of(left, .Some("member")).len() == INDEX_AT + 1
+    w.remove_member(left, first, "member")
+    w.remove_member(left, first, "member")
+    assert w.members_of(left, .Some("lead")).first() == .Some(first)
+    assert w.members_of(left, .Some("member")).len() == INDEX_AT
+    assert w.members_of(foreign, .None).is_empty()
+    w.remove_member(foreign, first, "lead")
+    assert w.deactivate(foreign).is_empty()
+    let .Some(deleted) = w.agent(10) else { assert false; return }
+    assert w.remove(deleted)
+    w.reverse_storage()
+    assert w.members_of(left, .None).handles == neighbours(w.edges, left, .None, true).handles
+    assert w.members_of(left, .Some("member")).handles == neighbours(w.edges, left, .Some("member"), true).handles
+    assert w.at_level(right, 2, .None)?.len() == INDEX_AT
+    let old = w.deactivate(right)
+    assert old.len() == 2 && w.live(right)
+    assert w.members_of(right, .None).is_empty()
+    assert w.members_of(left, .None).len() == INDEX_AT
+    w.add_member(right, first, "member")?
+    assert w.dissolve(first).len() == 2
+    assert w.members_of(right, .None).is_empty()
+    assert w.dissolve(left).len() == INDEX_AT - 1
+    assert w.downward.is_empty() && w.memberships().is_empty()
+}
+
+test "the name index preserves creation order and reports the first two overlaps after removal" {
+    let w = make_world<u64>(1, 8, 1)
+    let a = w.add(2)
+    let b = w.add(3)
+    let c = w.add(4)
+    let home = w.group("Zulu", [a], 10)?
+    let first = w.group("Team", [b], 11)?
+    let away = w.group("Alpha", [a], 12)?
+    let second = w.group("Team", [c], 13)?
+    let third = w.group("Team", [a], 14)?
+    assert w.remove(away)
+    assert w.group_name(away).is_none()
+    assert w.group_name(home) == .Some("Zulu")
+    assert w.group("Team", [a], 20)? == third
+    let ordered = try {
+        let _ = w.group("Team", [a, c, b], 0)?
+        false
+    } catch {
+        AmbiguousGroup { first: x, second: y } => x == first.id() && y == second.id()
+        _ => ?
+    }
+    assert ordered
+    assert w.groups().len == 4 && w.groups()[0].agent == home
+    assert w.groups()[1].agent == first && w.groups()[2].agent == second
+    assert w.remove(first)
+    assert w.group("Team", [b, c], 30)? == second
+    assert w.group("Zulu", [a], 40)? == home
+    assert w.group_name(third) == .Some("Team")
+    assert w.group("Alpha", [a], 50)? != away
+    assert w.groups()[3].name == "Alpha"
+}

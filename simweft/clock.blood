@@ -27,10 +27,10 @@ impl std.Ord for Event {
 }
 
 pub struct Clock {
-    now: u64,
-    serial: u64,
-    pending: std.BinaryHeap<Event>,
-    active: Set<u64>,
+    priv now: u64,
+    priv serial: u64,
+    priv pending: std.BinaryHeap<Event>,
+    priv active: Set<u64>,
 }
 
 pub fn Clock.new() -> Clock {

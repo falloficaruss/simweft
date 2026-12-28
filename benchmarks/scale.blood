@@ -1,0 +1,149 @@
+namespace measure
+
+// Exercise the public world API without the trajectory driver's output limits.
+// The iteration checksum depends on both the ID and the stored state.
+priv fn scans(n: u64, rounds: u64, retired: u64) -> Option<Sample> {
+    if retired >= 100 { return .None }
+    let start = mark()
+    let w = simweft.World.with_capacity<u64>(42, n)
+    for i in 1..=n { let _ = w.add(i * 3) }
+    if retired > 0 {
+        for i in 1..=n {
+            if (i * 37) % 100 >= retired { continue }
+            let a = w.agent(i)?
+            if !w.remove(a) { return .None }
+        }
+    }
+    let ready = mark()
+    let sum: u64 = 0
+    for _ in 0..rounds {
+        let pass: u64 = 0
+        w.each { a, state => pass += a.id() + state }
+        sum += pass.black_box()
+    }
+    let advanced = mark()
+    .Some(sample(start, ready, advanced, advanced, sum))
+}
+
+// Keep the live count fixed while retiring the oldest IDs. Time maintenance
+// and the final ordered scan separately to expose the cost of lifetime IDs.
+priv fn turnover(n: u64, rounds: u64, batch: u64) -> Option<Sample> {
+    if batch == 0 || batch > n / 10 || rounds > 100 { return .None }
+    let start = mark()
+    let w = simweft.World.with_capacity<u64>(42, n)
+    for i in 1..=n { let _ = w.add(i * 3) }
+    let ready = mark()
+    for i in 1..=(rounds * batch) {
+        let a = w.agent(i)?
+        if !w.remove(a) { return .None }
+        let _ = w.add((n + i) * 3)
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    let last = rounds * batch
+    w.each { a, state =>
+        last += 1
+        assert a.id() == last
+        sum += a.id() + state
+    }
+    let done = mark()
+    if w.len() != n || last != n + rounds * batch { return .None }
+    .Some(sample(start, ready, advanced, done, sum.black_box()))
+}
+
+// Rotate a prefix of agents through its original cells. Every rotation is
+// valid even on a full grid. The host independently predicts the permutation.
+priv fn rotate(n: u64, rounds: u64, movers: u64, cells: u64, limit: u64) -> Option<Sample> {
+    if movers == 0 || movers > n || cells == 0 || cells > n * 4 { return .None }
+    let start = mark()
+    let w = simweft.World.with_capacity<u64>(42, n)
+    let cap: Option<u64> = if limit == 0 { .None } else { .Some(limit) }
+    let grid = simweft.Grid.new(cells, 1, .Bounded, cap)?
+    if !w.install_grid(move grid) { return .None }
+    for i in 0..n {
+        let a = w.add(i)
+        if !w.place(a, i % cells) { return .None }
+    }
+    let changes = simweft.Changes.new<u64>()
+    let ready = mark()
+    for step in 1..=rounds {
+        for i in 0..movers {
+            let a = w.agent(i + 1)?
+            changes.place(a, ((i + step) % movers) % cells)
+        }
+        if !w.commit(mut changes) { return .None }
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    let count: u64 = 0
+    w.each { a, _ =>
+        if a.position(w) is .Some(cell) {
+            sum += a.id() * (cell + 1)
+            count += 1
+        }
+    }
+    if count != n { return .None }
+    .Some(sample(start, ready, advanced, advanced, sum.black_box()))
+}
+
+// In nested mode the root owns each group, in overlap mode each member
+// belongs to its primary group and the next one. Query both directions.
+priv fn graph(n: u64, rounds: u64, groups: u64, overlap: bool, nested: bool) -> Option<Sample> {
+    if groups < 2 || groups > n { return .None }
+    let start = mark()
+    let w = simweft.World.with_capacity<u64>(42, n + groups + 1)
+    let parents = Vec.with_capacity<simweft.Agent<u64>>(groups)
+    let root = w.group("Root", [], 0) ?? return .None
+    for i in 0..groups {
+        let g = w.group("Group", [], i) ?? return .None
+        parents.push(g)
+        if nested { w.add_member(root, g, "team") ?? return .None }
+    }
+    for i in 0..n {
+        let a = w.add(i)
+        w.add_member(parents[i % groups], a, "member") ?? return .None
+        if overlap { w.add_member(parents[(i + 1) % groups], a, "guest") ?? return .None }
+    }
+    let ready = mark()
+    let up: u64 = 0
+    for _ in 0..rounds {
+        for id in 2..w.next_id() {
+            let a = w.agent(id)?
+            let owners = w.groups_of(a, .None)
+            for g in owners.items() { up += id + 3 * g.id() }
+        }
+    }
+    let queried = mark()
+    let down: u64 = 0
+    for _ in 0..rounds {
+        for id in 1..=(groups + 1) {
+            let g = w.agent(id)?
+            let members = w.members_of(g, .None)
+            for a in members.items() { down += a.id() + 3 * id }
+        }
+    }
+    let done = mark()
+    if up != down { return .None }
+    if nested {
+        let leaves = w.at_level(root, 2, .None) ?? return .None
+        if leaves.len() != n { return .None }
+    }
+    .Some(sample(start, ready, queried, done, up.black_box()))
+}
+
+priv fn scale(args: [str]) -> Option<Sample> {
+    let kind = args[1]
+    let n = std.num.parse_u64(args[2]) ?? return .None
+    let rounds = std.num.parse_u64(args[3]) ?? return .None
+    let factor = std.num.parse_u64(args[4]) ?? return .None
+    let cells = std.num.parse_u64(args[5]) ?? return .None
+    let cap = std.num.parse_u64(args[6]) ?? return .None
+    if n == 0 || n > 1000000 || rounds == 0 || rounds > 1024 { return .None }
+    if kind == "scan" { return scans(n, rounds, factor) }
+    if kind == "turnover" { return turnover(n, rounds, factor) }
+    if kind == "grid" { return rotate(n, rounds, factor, cells, cap) }
+    if kind == "flat" || kind == "overlap" || kind == "nested" {
+        return graph(n, rounds, factor, kind == "overlap", kind == "nested")
+    }
+    .None
+}

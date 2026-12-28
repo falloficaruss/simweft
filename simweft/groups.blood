@@ -1,0 +1,220 @@
+namespace simweft
+
+/// Group identity is an ordinary agent. Labels and edges are owned by the world.
+pub struct Group<T: std.Copy> { agent: Agent<T>, name: str }
+
+@derive(Eq, Show)
+pub struct Membership<T: std.Copy> { member: Agent<T>, group: Agent<T>, relation: str }
+
+@derive(Copy)
+pub struct MissingAgent { id: u64 }
+@derive(Copy)
+pub struct AmbiguousGroup { first: u64, second: u64 }
+
+pub fn World.groups<T: std.Copy>(w: World<T>) -> [Group<T>] { w.names.view_of() }
+
+// Public group order is creation order. The secondary index stores offsets
+// into that list, sorted by name and then by ID for deterministic ambiguity.
+priv fn name_slot<T: std.Copy>(names: [Group<T>], a: Agent<T>) -> Option<u64> {
+    let i = std.slice.partition_point(names, { label => label.agent.key < a.key })
+    if i == names.len || names[i].agent != a { return .None }
+    .Some(i)
+}
+
+priv fn forget_name<T: std.Copy>(mut names: Vec<Group<T>>, mut by_name: Vec<u64>, a: Agent<T>) {
+    let pos = name_slot(names, a) ?? return
+    let _ = names.remove(pos) ?? { assert false; return }
+    by_name.retain { j => j != pos }
+    for j in mut by_name { if j > pos { j -= 1 } }
+}
+
+pub fn World.group_name<T: std.Copy>(w: World<T>, a: Agent<T>) -> Option<str> {
+    let i = name_slot(w.names, a)?
+    .Some(w.names[i].name.clone())
+}
+
+// Keep one canonical order. All of an agent's memberships are contiguous,
+// as are any additional labels on a given pair of agents.
+priv fn first_edge<T: std.Copy>(edges: [Membership<T>], member: Agent<T>) -> u64 {
+    std.slice.partition_point(edges, { e => e.member.key < member.key })
+}
+
+priv fn link<T: std.Copy>(mut edges: Vec<Membership<T>>, mut index: Vec<Members>, group: Agent<T>, member: Agent<T>, relation: str) {
+    let i = std.slice.partition_point(edges, { e =>
+        if e.member.key != member.key { e.member.key < member.key }
+        else if e.group.key != group.key { e.group.key < group.key }
+        else { e.relation < relation }
+    })
+    if i < edges.len() && edges[i].member == member && edges[i].group == group && edges[i].relation == relation {
+        return
+    }
+    let edge = Membership { member, group, relation: relation.clone() }
+    edges.insert(i, move edge) ?? { assert false }
+    if !index.is_empty() {
+        include_id(mut index, group.key, member.key)
+    } else if edges.len() >= INDEX_AT {
+        for e in edges { include_id(mut index, e.group.key, e.member.key) }
+    }
+}
+
+priv fn overlaps<T: std.Copy>(edges: [Membership<T>], group: Agent<T>, members: [Agent<T>]) -> bool {
+    for member in members {
+        for i in first_edge(edges, member)..edges.len {
+            if edges[i].member != member { break }
+            if edges[i].group == group { return true }
+        }
+    }
+    false
+}
+
+/// Reuse on name and any overlapping member, across all labels. Validate the
+/// entire request before allocating an identity or modifying state or links.
+pub fn World.group<T: std.Copy>(mut w: World<T>, name: str, members: [Agent<T>], state: T) -> Agent<T>
+    fails { MissingAgent, AmbiguousGroup }
+{
+    for member in members {
+        if !w.live(member) { fail MissingAgent { id: member.id() } }
+    }
+    let found: Option<Agent<T>> = .None
+    let j = std.slice.partition_point(w.by_name, { k => w.names[k].name < name })
+    while j < w.by_name.len() {
+        let label = w.names[w.by_name[j]]
+        if label.name != name { break }
+        j += 1
+        if !overlaps(w.edges, label.agent, members) { continue }
+        if found is .Some(first) {
+            fail AmbiguousGroup { first: first.id(), second: label.agent.id() }
+        }
+        found = .Some(label.agent)
+    }
+    let group = if found is .Some(existing) {
+        let _ = w.set(existing, state)
+        existing
+    } else {
+        let created = w.add(state)
+        w.by_name.insert_copy(j, w.names.len()) ?? { assert false }
+        w.names.push(Group { agent: created, name: name.clone() })
+        created
+    }
+    for member in members { link(mut w.edges, mut w.downward, group, member, "member") }
+    group
+}
+
+pub fn World.add_member<T: std.Copy>(mut w: World<T>, group: Agent<T>, member: Agent<T>, relation: str)
+    fails { MissingAgent }
+{
+    if !w.live(group) { fail MissingAgent { id: group.id() } }
+    if !w.live(member) { fail MissingAgent { id: member.id() } }
+    link(mut w.edges, mut w.downward, group, member, relation)
+}
+
+pub fn World.remove_member<T: std.Copy>(mut w: World<T>, group: Agent<T>, member: Agent<T>, relation: str) {
+    if !w.live(group) || !w.live(member) { return }
+    w.edges.retain { e => e.group != group || e.member != member || e.relation != relation }
+    if !w.downward.is_empty() && !overlaps(w.edges, group, [member]) {
+        exclude_id(mut w.downward, group.key, member.key)
+    }
+}
+
+priv fn neighbours<T: std.Copy>(edges: [Membership<T>], a: Agent<T>, relation: Option<str>, downward: bool) -> AgentSet<T> {
+    let handles = Vec.new<Agent<T>>()
+    let start = if downward { 0u64 } else { first_edge(edges, a) }
+    for i in start..edges.len {
+        let e = edges[i]
+        if !downward && e.member != a { break }
+        if relation is .Some(label) {
+            if e.relation != label { continue }
+        }
+        let src = if downward { e.group } else { e.member }
+        let dst = if downward { e.member } else { e.group }
+        if src == a && (handles.is_empty() || handles[handles.len() - 1] != dst) { handles.push(dst) }
+    }
+    AgentSet { handles }
+}
+
+pub fn World.members_of<T: std.Copy>(w: World<T>, group: Agent<T>, relation: Option<str>) -> AgentSet<T> {
+    if !w.downward.is_empty() { return indexed_members(w, group, relation) }
+    neighbours(w.edges, group, relation, true)
+}
+
+pub fn World.groups_of<T: std.Copy>(w: World<T>, agent: Agent<T>, relation: Option<str>) -> AgentSet<T> {
+    neighbours(w.edges, agent, relation, false)
+}
+
+/// The lowest-ID matching group, without allocating an AgentSet.
+pub fn World.first_group_of<T: std.Copy>(w: World<T>, agent: Agent<T>, relation: Option<str>) -> Option<Agent<T>> {
+    for i in first_edge(w.edges, agent)..w.edges.len() {
+        let edge = w.edges[i]
+        if edge.member != agent { break }
+        if relation is .Some(label) {
+            if edge.relation != label { continue }
+        }
+        return .Some(edge.group)
+    }
+    .None
+}
+
+/// Each agent belongs to its nearest structural depth, even with cycles.
+pub fn World.at_level<T: std.Copy>(w: World<T>, root: Agent<T>, depth: u64, relation: Option<str>) -> AgentSet<T>
+    fails { MissingAgent }
+{
+    if !w.live(root) { fail MissingAgent { id: root.id() } }
+    let seen = Vec.filled<bool>(w.next_id(), false)
+    seen[root.id()] = true
+    let level: Vec<Agent<T>> = [root]
+    for _ in 0..depth {
+        if level.is_empty() { break }
+        let children = Vec.new<Agent<T>>()
+        for parent in level {
+            let members = w.members_of(parent, relation)
+            for child in members.items() {
+                if seen[child.id()] { continue }
+                seen[child.id()] = true
+                children.push(child)
+            }
+        }
+        level = move children
+    }
+    level.sort()
+    AgentSet { handles: level }
+}
+
+pub fn World.memberships<T: std.Copy>(w: World<T>) -> Vec<Membership<T>> { w.edges.clone() }
+
+pub fn World.query_memberships<T: std.Copy>(w: World<T>, a: Agent<T>, relation: Option<str>) -> Vec<Membership<T>> {
+    let result = Vec.new<Membership<T>>()
+    for e in w.edges {
+        if relation is .Some(label) {
+            if e.relation != label { continue }
+        }
+        if e.group == a || e.member == a { result.push(e.clone()) }
+    }
+    result
+}
+
+pub fn World.snapshot<T: std.Copy>(w: World<T>, a: Agent<T>) -> Vec<Membership<T>> {
+    w.query_memberships(a, .None)
+}
+
+priv fn detach<T: std.Copy>(mut edges: Vec<Membership<T>>, mut index: Vec<Members>, a: Agent<T>) {
+    if !index.is_empty() {
+        for i in first_edge(edges, a)..edges.len() {
+            if edges[i].member != a { break }
+            exclude_id(mut index, edges[i].group.key, a.key)
+        }
+        index.retain { row => row.group != a.key }
+    }
+    edges.retain { e => e.group != a && e.member != a }
+}
+
+pub fn World.deactivate<T: std.Copy>(mut w: World<T>, a: Agent<T>) -> Vec<Membership<T>> {
+    let before = w.snapshot(a)
+    if w.live(a) { detach(mut w.edges, mut w.downward, a) }
+    before
+}
+
+pub fn World.dissolve<T: std.Copy>(mut w: World<T>, a: Agent<T>) -> Vec<Membership<T>> {
+    let before = w.snapshot(a)
+    let _ = w.remove(a)
+    before
+}

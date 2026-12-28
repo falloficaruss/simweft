@@ -1,0 +1,19 @@
+namespace claims
+
+// Run with two players. Use zero for a vacant site in this projection.
+priv fn occupants(change_rule: bool) -> Option<Vec<u64>> {
+    let sim = Contest.new(2, 42)?
+    if !change_rule && !sim.world.cancel(sim.model.rule_change) { return .None }
+    let history = sim.observe(4, { _, w =>
+        if winner(w) is .Some(player) { player.id() } else { 0u64 }
+    })?
+    .Some(history.items().to_vec())
+}
+
+@tag("host_id")
+test "cancelling the policy change keeps the original winner" {
+    let .Some(shared) = occupants(true) else { assert false; return }
+    let .Some(fixed) = occupants(false) else { assert false; return }
+    assert shared == [0, 3, 4, 3, 4]
+    assert fixed == [0, 3, 3, 3, 3]
+}

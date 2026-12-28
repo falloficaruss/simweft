@@ -1,0 +1,162 @@
+namespace bridge
+
+@export("probe")
+pub fn probe(a: i32, b: i32) -> i32 { a + b }
+
+priv fn tick(mut count: u64, mut w: simweft.World<u64>) -> bool {
+    count += 1
+    w.time() == w.steps() * simweft.TICK
+}
+
+priv fn deliver(mut count: u64, mut w: simweft.World<u64>, target: u64) -> bool {
+    if w.time() != 15 || target != 1 || w.agent(target).is_some() { return false }
+    count += 100
+    true
+}
+
+// Exercise capacity checks and small-grid wraparound on both compiled targets.
+priv fn grid_probe() -> bool {
+    let w = simweft.World.new<u64>(42)
+    let grid = simweft.Grid.new(2, 1, .Torus, .Some(1)) ?? return false
+    if !w.install_grid(move grid) { return false }
+    if w.cell(1, 0) != .Some(1) || w.coordinates(1) != .Some((1u64, 0u64)) { return false }
+    if w.moore(0) != [1] || !w.set_capacity(0, .Some(1)) { return false }
+    let a = w.add(10)
+    let b = w.add(20)
+    if !w.place(a, 0) || !w.place(b, 1) { return false }
+    if a.choose_neighbour(w, 1) != .Some(1) { return false }
+    let changes = simweft.Changes.new<u64>()
+    changes.place(b, 0)
+    changes.set(a, 0)
+    if w.commit(mut changes) || a.read(w) != .Some(10) { return false }
+    changes.place(b, 0)
+    changes.place(a, 1)
+    if !w.commit(mut changes) || w.occupants(1).first() != .Some(a) { return false }
+    let both = w.agents()
+    let high = both.filter { agent => (agent.read(w) ?? 0) > 10 }
+    if high.len() != 1 || high.first() != .Some(b) || !w.unplace(b) { return false }
+    w.remove(a) && w.occupants(1).is_empty() && both.pick(w, b, 1) == .Some(b)
+}
+
+// Check reuse through a labelled link and follow a cycle without visiting
+// the same agent twice. Snapshots remain useful after both kinds of teardown.
+priv fn group_probe() -> bool {
+    let w = simweft.World.new<u64>(7)
+    let a = w.add(1)
+    let b = w.add(2)
+    let crew = w.group("Crew", [a], 3) ?? return false
+    w.add_member(crew, b, "lead") ?? return false
+    let reused = w.group("Crew", [b], 4) ?? return false
+    if crew != reused || crew.read(w) != .Some(4) { return false }
+    let union = w.group("Union", [crew], 5) ?? return false
+    w.add_member(crew, union, "member") ?? return false
+    let leaves = w.at_level(union, 2, .None) ?? return false
+    if leaves.len() != 2 || leaves.items()[0] != a || leaves.items()[1] != b { return false }
+    let leaders = w.query_memberships(b, .Some("lead"))
+    w.remove_member(crew, b, "lead")
+    if leaders.len() != 1 || !w.groups_of(b, .Some("lead")).is_empty() { return false }
+    let links = w.deactivate(crew)
+    if !w.live(crew) || !w.snapshot(crew).is_empty() || links.len() != 4 { return false }
+    w.add_member(union, crew, "member") ?? return false
+    w.dissolve(crew).len() == 1 && !w.live(crew) && w.live(union) && w.memberships().is_empty()
+}
+
+// The small reference models never retire most of a population or build a
+// large group. Exercise both indexes and both placement paths on each host.
+priv fn sparse_probe() -> bool {
+    let w = simweft.World.with_capacity<u64>(7, 513)
+    let team = w.group("Team", [], 1) ?? return false
+    for i in 2u64..=513 {
+        let a = w.add(i)
+        w.add_member(team, a, "player") ?? return false
+    }
+    let lead = w.agent(64) ?? return false
+    w.add_member(team, lead, "lead") ?? return false
+    if w.members_of(team, .None).len() != 512 { return false }
+    w.remove_member(team, lead, "player")
+    if w.members_of(team, .Some("lead")).first() != .Some(lead) { return false }
+    if w.deactivate(team).len() != 512 || !w.members_of(team, .None).is_empty() { return false }
+    for i in 2u64..=513 {
+        if i % 64 == 0 { continue }
+        let a = w.agent(i) ?? return false
+        if !w.remove(a) { return false }
+    }
+    w.reverse_storage()
+    let grid = simweft.Grid.new(8, 1, .Torus, .Some(1)) ?? return false
+    if !w.install_grid(move grid) { return false }
+    let players = w.agents()
+    if players.len() != 9 || players.first() != .Some(team) { return false }
+    let c = simweft.Changes.new<u64>()
+    for i in 1u64..=8 {
+        let a = players.items()[i]
+        if a.id() != i * 64 { return false }
+        c.place(a, i - 1)
+    }
+    if !w.commit(mut c) { return false }
+    for i in 0u64..256 {
+        let a = w.first_occupant(0) ?? return false
+        let b = w.first_occupant(1) ?? return false
+        c.place(a, 1)
+        c.place(b, 0)
+        c.set(team, i)
+        if !w.commit(mut c) || w.first_occupant(0) != .Some(b) { return false }
+    }
+    let phase = simweft.Phase.new<u64, u64>()
+    if !w.phase(mut phase, { state, _, _ => .Some(state) }, { _, proposals, _ =>
+        proposals.len == 9 && proposals[0] == 255 && proposals[1] == 64 && proposals[8] == 512
+    }) { return false }
+    w.first_occupant(0) == .Some(lead) && lead.position(w) == .Some(0)
+}
+
+priv fn count_signal(mut count: u64, mut w: simweft.World<u64>, code: u64) -> bool {
+    count += code
+    true
+}
+
+priv fn signal_probe() -> bool {
+    let w = simweft.World.new<u64>(7)
+    let token = w.every(3, 0, 10) ?? return false
+    let sim = simweft.Simulation.new(move w, 0u64, tick)
+    sim.on_signal(count_signal)
+    if !sim.run(1) || sim.model != 31 || !sim.world.cancel(token) { return false }
+    if !sim.run(1) || sim.model != 32 || sim.failure().is_some() { return false }
+    let other = simweft.World.new<u64>(7)
+    let _ = other.schedule(1, 0, 99) ?? return false
+    let stopped = simweft.Simulation.new(move other, 0u64, tick)
+    !stopped.step() && stopped.failure() == .Some(.UnhandledSignal(99)) && !stopped.step()
+}
+
+/// Check identity domains, group ambiguity, cancellation, delivery to a
+/// retired ID and the rejection-sampling vector on both compiled targets.
+@export("probe_edges")
+pub fn probe_edges() -> u64 {
+    if !grid_probe() || !group_probe() || !sparse_probe() || !signal_probe() { return 0 }
+    let w = simweft.World.new<u64>(42)
+    let other = simweft.World.new<u64>(42)
+    let foreign = other.add(0)
+    let a = w.add(10)
+    let b = w.add(20)
+    if w.live(foreign) || w.set(foreign, 1) || w.remove(foreign) { return 0 }
+    let left = w.group("Team", [a], 30) ?? return 0
+    let right = w.group("Team", [b], 40) ?? return 0
+    let ambiguous: Option<simweft.Agent<u64>> = try w.group("Team", [a, b], 99)
+    if ambiguous.is_some() || left.read(w) != .Some(30) || right.read(w) != .Some(40) { return 0 }
+    let cancelled = w.every(5, 0, b.id()) ?? return 0
+    if !w.cancel(cancelled) { return 0 }
+    let _ = w.schedule(15, 0, a.id()) ?? return 0
+    let sim = simweft.Simulation.new(move w, 0u64, tick)
+    sim.on_signal(deliver)
+    if !sim.step() || sim.model != 1 { return 0 }
+    let changes = simweft.Changes.new<u64>()
+    changes.set(a, 999)
+    if !sim.world.remove(a) { return 0 }
+    let replacement = sim.world.add(50)
+    if sim.world.commit(mut changes) { return 0 }
+    if !sim.world.members_of(left, .None).is_empty() { return 0 }
+    if sim.world.members_of(right, .None).first() != .Some(b) { return 0 }
+    let vector = right.choose(sim.world, 1, 9223372036854775809) ?? return 0
+    let samples = sim.observe(1, { count, _ => count }) ?? return 0
+    if samples.items().len != 1 || samples.items()[0] != 102 { return 0 }
+    if right.read(sim.world) != .Some(40) || replacement.read(sim.world) != .Some(50) { return 0 }
+    vector
+}

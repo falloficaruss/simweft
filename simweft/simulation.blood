@@ -1,0 +1,117 @@
+namespace simweft
+
+@derive(Copy, Eq, Show)
+pub enum Failure { UnhandledSignal(u64), SignalRejected(u64), StepRejected, ClockExhausted }
+
+/// A model supplies a tick and optionally handles scheduled signals. The world
+/// owns time. The callbacks receive the same model and world for every event.
+pub struct Simulation<T: std.Copy, M> {
+    pub world: World<T>,
+    pub model: M,
+    priv tick: fn(mut M, mut World<T>) -> bool,
+    priv signal: Option<fn(mut M, mut World<T>, u64) -> bool>,
+    priv stopped: Option<Failure>,
+}
+
+pub fn Simulation.new<T: std.Copy, M>(move world: World<T>, move model: M,
+    tick: fn(mut M, mut World<T>) -> bool) -> Simulation<T, M> {
+    Simulation { world, model, tick, signal: .None, stopped: .None }
+}
+
+pub fn Simulation.on_signal<T: std.Copy, M>(mut s: Simulation<T, M>,
+    handler: fn(mut M, mut World<T>, u64) -> bool) {
+    s.signal = .Some(handler)
+}
+
+pub fn World.time<T: std.Copy>(w: World<T>) -> u64 { w.clock.now }
+pub fn World.steps<T: std.Copy>(w: World<T>) -> u64 { w.ticks }
+
+pub fn World.schedule<T: std.Copy>(mut w: World<T>, time: u64, priority: u64, signal: u64) -> Option<u64> {
+    w.clock.at(time, priority, .Signal(signal))
+}
+
+pub fn World.every<T: std.Copy>(mut w: World<T>, interval: u64, priority: u64, signal: u64) -> Option<u64> {
+    w.clock.every(interval, priority, .Signal(signal))
+}
+
+pub fn World.cancel<T: std.Copy>(mut w: World<T>, token: u64) -> bool {
+    // The first token is reserved for the framework's recurring step.
+    token != 1 && w.clock.cancel(token)
+}
+
+pub fn Simulation.failure<T: std.Copy, M>(s: Simulation<T, M>) -> Option<Failure> { s.stopped }
+
+/// A failed callback may have completed earlier phases of the tick. Stop the
+/// run here so no later observation can present a partial tick as successful.
+pub fn Simulation.step<T: std.Copy, M>(mut s: Simulation<T, M>) -> bool {
+    if s.stopped.is_some() { return false }
+    loop {
+        let .Some(event) = s.world.clock.next() else {
+            s.stopped = .Some(.ClockExhausted)
+            return false
+        }
+        match event.kind {
+            .Tick => {
+                s.world.ticks += 1
+                let tick = s.tick
+                if tick(mut s.model, mut s.world) { return true }
+                s.stopped = .Some(.StepRejected)
+                return false
+            }
+            .Signal(code) => {
+                let .Some(handler) = s.signal else {
+                    s.stopped = .Some(.UnhandledSignal(code))
+                    return false
+                }
+                if !handler(mut s.model, mut s.world, code) {
+                    s.stopped = .Some(.SignalRejected(code))
+                    return false
+                }
+            }
+        }
+    }
+}
+
+pub fn Simulation.run<T: std.Copy, M>(mut s: Simulation<T, M>, steps: u64) -> bool {
+    if s.stopped.is_some() { return false }
+    for _ in 0..steps { if !s.step() { return false } }
+    true
+}
+
+/// Project the initial state and completed steps. The observer borrows both
+/// model and world read-only and can stream directly to a caller's output.
+pub fn Simulation.run_observed<T: std.Copy, M>(mut s: Simulation<T, M>, steps: u64,
+    observe: (M, World<T>) -> ()) -> bool {
+    if s.stopped.is_some() { return false }
+    if s.world.steps() == 0 { observe(s.model, s.world) }
+    for _ in 0..steps {
+        if !s.step() { return false }
+        observe(s.model, s.world)
+    }
+    true
+}
+
+pub struct Observer<R> { priv samples: Vec<R> }
+pub fn Observer.items<R>(o: Observer<R>) -> [R] { o.samples.view_of() }
+
+pub fn Simulation.observe<T: std.Copy, M, R>(mut s: Simulation<T, M>, steps: u64,
+    project: (M, World<T>) -> R from {}) -> Option<Observer<R>> {
+    let samples = Vec.new<R>()
+    let ok = s.run_observed(steps) { model, world => samples.push(project(model, world)) }
+    if !ok { return .None }
+    .Some(Observer { samples })
+}
+
+@derive(std.Json)
+pub struct Timeline { step: u64, time: u64, serial: u64, pending: Vec<Event> }
+
+/// The logical live queue in execution order, independent of physical layout.
+pub fn World.timeline<T: std.Copy>(w: World<T>) -> Timeline {
+    let heap = w.clock.pending.clone()
+    let pending = Vec.new<Event>()
+    while !heap.is_empty() {
+        let .Some(event) = heap.pop() else { break }
+        if w.clock.active.contains(event.token) { pending.push(event) }
+    }
+    Timeline { step: w.ticks, time: w.time(), serial: w.clock.serial, pending }
+}

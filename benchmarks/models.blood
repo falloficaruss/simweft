@@ -1,42 +1,56 @@
 namespace measure
 
-// A final state checksum keeps the updates live and can be independently
-// checked against the same scenario's instrumented trace. No serialization
-// occurs between the start, ready and advanced markers.
-pub fn wealth(n: u64, rounds: u64) -> Sample {
+// Measure activations without observation or serialization.
+// The host checks the final sum against the canonical trace outside the timer.
+pub fn wealth(n: u64, rounds: u64, warmup: u64) -> Option<Sample> {
     let start = mark()
-    let q = simweft.Clock.new()
-    let _ = q.every(simweft.TICK, 0, .Tick)
-    let w = simweft.Wealth.new(n, 42, .All)
+    let sim = models.Wealth.new(n, 42, .All)?
+    if warmup > 0 && !sim.run(warmup) { return .None }
     let ready = mark()
-    for step in 1..=rounds {
-        let _ = w.next_step(mut q, step)
-    }
+    if !sim.run(rounds) { return .None }
     let advanced = mark()
     let sum: u64 = 0
-    for row in w.people.rows {
-        sum += row.agent.id * (row.state.cell + 16 * row.state.coins)
+    let placed: u64 = 0
+    sim.world.each { a, wallet =>
+        if a.position(sim.world) is .Some(cell) {
+            sum += a.id() * (cell + 16 * wallet.coins)
+            placed += 1
+        }
     }
+    if placed != n { return .None }
     let check = sum.black_box()
-    sample(start, ready, advanced, advanced, check)
+    .Some(sample(start, ready, advanced, advanced, check))
 }
 
-pub fn alliance(n: u64, rounds: u64) -> Sample fails { simweft.MissingAgent, simweft.AmbiguousGroup } {
+pub fn alliance(n: u64, rounds: u64, warmup: u64) -> Option<Sample> {
     let start = mark()
-    let q = simweft.Clock.new()
-    let _ = q.every(simweft.TICK, 0, .Tick)
-    let w = simweft.Alliances.new(n, 42)
+    let sim = models.Alliances.new(n, 42)?
+    if warmup > 0 && !sim.run(warmup) { return .None }
     let ready = mark()
-    for _ in 0..rounds {
-        let _ = q.next()
-        w.advance()?
-    }
+    if !sim.run(rounds) { return .None }
     let advanced = mark()
     let sum: u64 = 0
-    for id in 1..w.society.next_id() {
-        let .Some(party) = w.society.get(simweft.Agent { id }) else { continue }
-        sum += id * (party.power + party.position + party.level)
+    sim.world.each { a, party =>
+        sum += a.id() * (party.power + party.position + party.level)
     }
     let check = sum.black_box()
-    sample(start, ready, advanced, advanced, check)
+    .Some(sample(start, ready, advanced, advanced, check))
+}
+
+pub fn contest(n: u64, rounds: u64, warmup: u64) -> Option<Sample> {
+    let start = mark()
+    let sim = claims.Contest.new(n, 42)?
+    if warmup > 0 && !sim.run(warmup) { return .None }
+    let ready = mark()
+    if !sim.run(rounds) { return .None }
+    let advanced = mark()
+    let sum: u64 = 0
+    sim.world.each { a, state =>
+        match state {
+            .Team(wins) => { sum += a.id() * wins }
+            .Player(_) => { sum += a.id() * (a.position(sim.world) ?? 3) }
+        }
+    }
+    let check = sum.black_box()
+    .Some(sample(start, ready, advanced, advanced, check))
 }

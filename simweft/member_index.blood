@@ -1,0 +1,60 @@
+namespace simweft
+
+// Downward traversal on a large graph should not scan every membership for
+// each parent. Keep one sorted ID per pair. Labels stay on the canonical edges.
+priv const INDEX_AT: u64 = 512
+priv struct Members { group: u64, ids: Vec<u64> }
+
+priv fn bucket(index: [Members], group: u64) -> u64 {
+    std.slice.partition_point(index, { row => row.group < group })
+}
+
+priv fn include_id(mut index: Vec<Members>, group: u64, member: u64) {
+    let i = bucket(index, group)
+    if i == index.len() || index[i].group != group {
+        index.insert(i, Members { group, ids: [member] }) ?? { assert false }
+        return
+    }
+    let n = index[i].ids.len()
+    if index[i].ids[n - 1] < member {
+        index[i].ids.push(member)
+        return
+    }
+    let j = std.slice.partition_point(index[i].ids, { id => id < member })
+    if index[i].ids[j] != member {
+        index[i].ids.insert_copy(j, member) ?? { assert false }
+    }
+}
+
+priv fn exclude_id(mut index: Vec<Members>, group: u64, member: u64) {
+    let i = bucket(index, group)
+    if i == index.len() || index[i].group != group { return }
+    let j = index[i].ids.binary_search(member) ?? return
+    let _ = index[i].ids.remove_copy(j) ?? return
+    if index[i].ids.is_empty() { let _ = index.remove(i) ?? return }
+}
+
+priv fn labelled<T: std.Copy>(edges: [Membership<T>], member: Agent<T>, group: Agent<T>, label: str) -> bool {
+    for i in first_edge(edges, member)..edges.len {
+        if edges[i].member != member || edges[i].group > group { break }
+        if edges[i].group == group && edges[i].relation == label { return true }
+    }
+    false
+}
+
+priv fn indexed_members<T: std.Copy>(w: World<T>, group: Agent<T>, relation: Option<str>) -> AgentSet<T> {
+    let i = bucket(w.downward, group.key)
+    if !w.live(group) || i == w.downward.len() || w.downward[i].group != group.key {
+        return AgentSet<T> { handles: [] }
+    }
+    let ids = w.downward[i].ids.view_of()
+    let handles = Vec.with_capacity<Agent<T>>(ids.len)
+    for id in ids {
+        let member = Agent<T> { owner: group.owner, key: id }
+        if relation is .Some(label) {
+            if !labelled(w.edges, member, group, label) { continue }
+        }
+        handles.push(member)
+    }
+    AgentSet { handles }
+}

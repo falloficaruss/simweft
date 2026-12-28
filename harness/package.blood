@@ -1,0 +1,6 @@
+Package {
+    name: "bridge"
+    caps: []
+    deps: [Dep { name: "simweft", caps: [] }, Dep { name: "models", caps: [] }, Dep { name: "claims", caps: [] }]
+    ffi: Ffi { symbols: ["probe", "probe_edges", "simulate"] }
+}

@@ -1,0 +1,45 @@
+namespace simweft
+
+// SplitMix64's integer mixing function, with a Weyl increment before mixing.
+// Wrap only these products and sums. Ordinary model arithmetic stays checked.
+priv const GAMMA: u64 = 0x9e3779b97f4a7c15
+
+priv fn mix(key: u64) -> u64 {
+    let x = key.wrapping_add(GAMMA)
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb)
+    x ^ (x >> 31)
+}
+
+/// A draw is addressed by identity, step and purpose. Repeating a key repeats
+/// the decision. Rejection for one draw cannot shift another agent's stream.
+priv fn draw(id: u64, mixed_seed: u64, step: u64, purpose: u64, bound: u64) -> u64
+    requires bound > 0
+{
+    let key = mix(mix(mixed_seed ^ id) ^ step) ^ purpose
+    loop (k: u64 = key) {
+        let x = mix(k)
+        // The rejection threshold (2^64 mod bound) is always below bound.
+        if x >= bound || x >= 0u64.wrapping_sub(bound) % bound { break x % bound }
+        continue(k.wrapping_add(GAMMA))
+    }
+}
+
+/// Draw an integer below bound. Separate decisions use separate purposes.
+pub fn Agent.choose<T: std.Copy>(a: Agent<T>, w: World<T>, purpose: u64, bound: u64) -> Option<u64> {
+    if bound == 0 || !w.live(a) { return .None }
+    .Some(draw(a.id(), w.mixed_seed, w.ticks, purpose, bound))
+}
+
+/// Pick from a selection, ignoring handles that have since been retired.
+pub fn AgentSet.pick<T: std.Copy>(s: AgentSet<T>, w: World<T>, actor: Agent<T>, purpose: u64) -> Option<Agent<T>> {
+    let count: u64 = 0
+    for a in s.handles { if w.live(a) { count += 1 } }
+    let index = actor.choose(w, purpose, count)?
+    for a in s.handles {
+        if !w.live(a) { continue }
+        if index == 0 { return .Some(a) }
+        index -= 1
+    }
+    .None
+}

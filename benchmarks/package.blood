@@ -2,5 +2,5 @@ Package {
     name: "measure"
     entry: "measure.main"
     caps: [.Env, .Stdio]
-    deps: [Dep { name: "simweft", caps: [] }]
+    deps: [Dep { name: "simweft", caps: [] }, Dep { name: "models", caps: [] }, Dep { name: "claims", caps: [] }]
 }

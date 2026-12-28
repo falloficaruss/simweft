@@ -1,0 +1,169 @@
+namespace simweft
+
+test "failed resolutions and stale targets cannot partially commit" {
+    let w = make_world<u64>(7, 3, 1)
+    let a = w.add(10)
+    let b = w.add(20)
+    let changes = Changes.new<u64>()
+    changes.set(a, 30)
+    changes.set(b, 40)
+    assert w.remove(b)
+    let c = w.add(50)
+    assert !w.commit(mut changes)
+    assert a.read(w) == .Some(10) && c.read(w) == .Some(50)
+    changes.set(a, 80)
+    changes.set(a, 90)
+    assert !w.commit(mut changes)
+    assert a.read(w) == .Some(10)
+    changes.set(a, 100)
+    assert w.commit(mut changes)
+    assert a.read(w) == .Some(100)
+}
+
+test "a full-cell swap is valid and competing moves require explicit resolution" {
+    let w = make_world<u64>(99, 2, 1)
+    let .Some(g) = Grid.new(3, 1, .Bounded, .Some(1)) else { assert false; return }
+    assert w.install_grid(move g)
+    let a = w.add(11)
+    let b = w.add(22)
+    assert w.place(a, 0) && w.place(b, 2)
+    let changes = Changes.new<u64>()
+    changes.place(a, 2)
+    changes.place(b, 0)
+    assert w.commit(mut changes)
+    assert w.occupants(2).first() == .Some(a)
+    assert w.occupants(0).first() == .Some(b)
+    changes.place(b, 1)
+    changes.place(a, 1)
+    changes.set(a, 0)
+    assert !w.commit(mut changes)
+    assert w.occupants(1).is_empty()
+    assert a.position(w) == .Some(2) && b.position(w) == .Some(0)
+    assert a.read(w) == .Some(11)
+    changes.place(a, 1)
+    changes.place(a, 2)
+    assert !w.commit(mut changes)
+}
+
+@derive(Copy)
+priv struct CopyFrom { target: Agent<u64>, value: u64 }
+
+test "phase decisions see pre-phase values even when exchanging them" {
+    let w = make_world<u64>(42, 1, 1)
+    let a = w.add(1)
+    let b = w.add(2)
+    let phase = Phase.new<u64, CopyFrom>()
+    let ok = w.phase(mut phase, { _, actor, start =>
+        let other = if actor == a { b } else { a }
+        .Some(CopyFrom { target: actor, value: other.read(start) ?? 0 })
+    }, { start, offers, changes =>
+        for offer in offers { changes.set(offer.target, offer.value) }
+        a.read(start) == .Some(1) && b.read(start) == .Some(2)
+    })
+    assert ok
+    assert a.read(w) == .Some(2) && b.read(w) == .Some(1)
+    assert phase.proposals().len == 2
+    let rejected = w.phase(mut phase, { _, _, _ => .None }, { _, _, changes =>
+        changes.set(a, 99)
+        false
+    })
+    assert !rejected
+    assert a.read(w) == .Some(2)
+    assert phase.proposals().len == 0
+    assert w.phase(mut phase, { _, _, _ => .None }, { _, _, _ => true })
+    assert a.read(w) == .Some(2)
+}
+
+test "reusing changes across marker rollover, rejection and capacity changes" {
+    let w = make_world<u64>(1, 0, 1)
+    let .Some(grid) = Grid.new(20, 1, .Bounded, .None) else { assert false; return }
+    assert w.install_grid(move grid)
+    let a = w.add(0)
+    let b = w.add(0)
+    assert w.place(a, 0) && w.place(b, 1)
+    let c = Changes.new<u64>()
+    for i in 1u64..=300 {
+        assert w.set_capacity(0, .Some(1)) && w.set_capacity(1, .Some(1))
+        c.set(a, i)
+        c.place(a, 1)
+        assert !w.commit(mut c)
+        assert a.read(w) == .Some(i - 1) && a.position(w) == .Some(0)
+        c.set(b, i)
+        c.set(b, 99)
+        assert !w.commit(mut c)
+        c.place(a, 0)
+        c.place(a, 1)
+        assert !w.commit(mut c)
+        c.place(b, 0)
+        c.place(a, 1)
+        c.set(a, i)
+        assert w.commit(mut c)
+        assert w.first_occupant(0) == .Some(b) && w.first_occupant(1) == .Some(a)
+        assert w.set_capacity(0, .None) && w.set_capacity(1, .None)
+        assert w.grid.constrained == 0
+        c.place(b, 1)
+        assert w.commit(mut c)
+        assert w.occupants(1).handles == [a, b]
+        assert !w.set_capacity(1, .Some(1))
+        assert w.grid.constrained == 0
+        c.place(a, 0)
+        assert w.commit(mut c)
+    }
+    let other = make_world<u64>(1, 0, 2)
+    let foreign = other.add(1)
+    c.set(b, 10)
+    c.place(foreign, 0)
+    assert !w.commit(mut c)
+    assert b.read(w) == .Some(0)
+    c.place(b, 20)
+    assert !w.commit(mut c)
+    assert b.position(w) == .Some(1)
+}
+
+// Replay the same batches against a scalar table. Recompute all occupancies
+// from scratch in the oracle, including on failed batches and unplaced IDs.
+priv fn compare_placements(cells: u64, limit: u64) {
+    let w = make_world<u64>(1, 17, 3)
+    let .Some(g) = Grid.new(cells, 1, .Bounded, .Some(limit)) else { assert false; return }
+    assert w.install_grid(move g)
+    let positions = Vec.filled<u64>(18, UNPLACED)
+    for id in 1u64..=17 { let _ = w.add(id) }
+    let changes = Changes.new<u64>()
+    for tick in 1u64..=68 {
+        if tick % 5 == 0 { w.reverse_storage() }
+        let next = positions.clone()
+        let count = 1 + (tick * 7) % 17
+        for i in 0..count {
+            let id = 1 + (tick + 13 * i) % 17
+            let .Some(a) = w.agent(id) else { assert false; return }
+            let target = if tick % 7 == 0 { 0u64 } else { (tick + id * 3) % cells }
+            next[id] = target
+            changes.place(a, target)
+            changes.set(a, tick)
+        }
+        let counts = Vec.filled<u64>(cells, 0)
+        let valid_batch = true
+        for cell in next {
+            if cell != UNPLACED {
+                counts[cell] += 1
+                if counts[cell] > limit { valid_batch = false }
+            }
+        }
+        assert w.commit(mut changes) == valid_batch
+        if valid_batch { positions = move next }
+        assert w.grid.positions == positions
+        for cell in 0..cells {
+            let expected = Vec.new<u64>()
+            for id in 1u64..=17 {
+                if positions[id] == cell { expected.push(id) }
+            }
+            assert w.grid.cells[cell] == expected
+        }
+    }
+}
+
+test "varied placement densities preserve the scalar positions and sorted occupants" {
+    compare_placements(5, 6)
+    compare_placements(17, 2)
+    compare_placements(68, 1)
+}

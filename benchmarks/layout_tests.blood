@@ -5,9 +5,9 @@ test "P02 swap removals shrink the active range and preserve the surviving IDs" 
     assert p.rows.len() == 32
     assert p.slots.len() == 129
     for id in 1u64..=128 {
-        let a = simweft.Agent { id }
-        assert p.live(a) == (id % 4 == 0)
-        if a.read(p) is .Some(value) { assert value.x == id }
+        let index = p.slots[id]
+        assert (index != 0) == (id % 4 == 0)
+        if index != 0 { assert p.rows[index - 1].state.x == id }
     }
 }
 

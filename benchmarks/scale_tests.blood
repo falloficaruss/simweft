@@ -1,0 +1,29 @@
+namespace measure
+
+@tag("host_perf")
+test "synthetic workloads agree with the small scalar reference cases" {
+    let .Some(scan) = scans(100, 4, 90) else { assert false; return }
+    let .Some(replace) = turnover(100, 100, 10) else { assert false; return }
+    let .Some(grid) = rotate(9, 2, 7, 3, 3) else { assert false; return }
+    let .Some(flat) = graph(9, 2, 3, false, false) else { assert false; return }
+    let .Some(overlap) = graph(9, 2, 3, true, false) else { assert false; return }
+    let .Some(nested) = graph(9, 2, 3, false, true) else { assert false; return }
+    assert scan.checksum == 7760 && replace.checksum == 420200
+    assert grid.checksum == 91
+    assert flat.checksum == 324 && overlap.checksum == 648 && nested.checksum == 360
+    assert rotate(9, 2, 7, 3, 2).is_none()
+    assert turnover(100, 100, 11).is_none()
+}
+
+@tag("host_perf")
+test "warmup and measured updates continue the same trajectory" {
+    let .Some(full) = wealth(32, 64, 0) else { assert false; return }
+    let .Some(steady) = wealth(32, 32, 32) else { assert false; return }
+    assert steady.checksum == full.checksum
+    let .Some(all) = alliance(32, 64, 0) else { assert false; return }
+    let .Some(after) = alliance(32, 32, 32) else { assert false; return }
+    assert all.checksum == after.checksum
+    let .Some(contest_full) = contest(32, 64, 0) else { assert false; return }
+    let .Some(contest_late) = contest(32, 32, 32) else { assert false; return }
+    assert contest_full.checksum == contest_late.checksum
+}

@@ -1,0 +1,178 @@
+namespace simweft
+
+@derive(Copy)
+priv struct Write<T: std.Copy> { agent: Agent<T>, state: T }
+@derive(Copy)
+priv struct Placement<T: std.Copy> { agent: Agent<T>, cell: u64 }
+
+/// The resolver records at most one new state and one destination per agent.
+/// The reusable scratch arrays never contribute to the model's observations.
+pub struct Changes<T: std.Copy> {
+    priv writes: Vec<Write<T>>,
+    priv moves: Vec<Placement<T>>,
+    priv stamp: u8,
+    priv seen: Vec<u8>,
+    priv occupancy: Vec<u64>,
+}
+
+pub fn Changes.new<T: std.Copy>() -> Changes<T> {
+    Changes<T> { writes: [], moves: [], stamp: 0, seen: [], occupancy: [] }
+}
+
+pub fn Changes.set<T: std.Copy>(mut c: Changes<T>, a: Agent<T>, state: T) {
+    c.writes.push(Write { agent: a, state })
+}
+
+pub fn Changes.place<T: std.Copy>(mut c: Changes<T>, a: Agent<T>, cell: u64) {
+    c.moves.push(Placement { agent: a, cell })
+}
+
+// Each batch uses two fresh markers. Checking writes always precedes checking
+// placements, so a move can overwrite a write marker. Even failed batches
+// consume their markers. Reset once per 127 batches, before u8 wraparound.
+priv fn valid<T: std.Copy>(w: World<T>, mut c: Changes<T>) -> bool {
+    if c.writes.is_empty() && c.moves.is_empty() { return true }
+    if c.seen.len() < w.next_id() { c.seen.resize_u8(w.next_id(), 0) }
+    if c.stamp == 254 {
+        for flag in mut c.seen { flag = 0 }
+        c.stamp = 0
+    }
+    c.stamp += 2
+    let write_stamp = c.stamp - 1
+    for write in c.writes {
+        let a = write.agent
+        if !w.live(a) || c.seen[a.key] == write_stamp { return false }
+        c.seen[a.key] = write_stamp
+    }
+    if c.moves.is_empty() { return true }
+    // Validate every handle and destination, even on unlimited grids. With
+    // at least one move per cell on average, count the whole grid once.
+    // Otherwise refresh only sources and destinations touched by the batch.
+    let cells = w.grid.cells.len()
+    let constrained = w.grid.constrained != 0
+    let dense = constrained && c.moves.len() >= cells
+    if constrained && c.occupancy.len() < cells {
+        c.occupancy = Vec.filled<u64>(cells, 0)
+    }
+    if dense {
+        for cell in 0..cells { c.occupancy[cell] = w.grid.cells[cell].len() }
+    }
+    for movement in c.moves {
+        let a = movement.agent
+        if !w.live(a) || c.seen[a.key] == c.stamp || movement.cell >= cells { return false }
+        c.seen[a.key] = c.stamp
+        if !constrained { continue }
+        let old = w.grid.positions[a.key]
+        if dense {
+            if old != UNPLACED { c.occupancy[old] -= 1 }
+            c.occupancy[movement.cell] += 1
+        } else {
+            if old != UNPLACED { c.occupancy[old] = w.grid.cells[old].len() }
+            c.occupancy[movement.cell] = w.grid.cells[movement.cell].len()
+        }
+    }
+    if !constrained { return true }
+    if dense {
+        for cell in 0..cells {
+            if c.occupancy[cell] > w.grid.limits[cell] { return false }
+        }
+        return true
+    }
+    // A valid swap can pass through two full cells. Count every departure
+    // before checking arrivals. Untouched cells cannot become overfull.
+    for movement in c.moves {
+        let old = w.grid.positions[movement.agent.key]
+        if old != UNPLACED { c.occupancy[old] -= 1 }
+    }
+    for movement in c.moves {
+        c.occupancy[movement.cell] += 1
+        if c.occupancy[movement.cell] > w.grid.limits[movement.cell] { return false }
+    }
+    true
+}
+
+priv fn incremental(moves: u64, live: u64, cells: u64) -> bool {
+    // Rotation trials favour earlier rebuilds as the occupants per cell rise.
+    if moves == 1 { return true }
+    if cells < live / 2 { return moves <= cells }
+    if cells / 2 < live { return moves <= live / 2 }
+    moves <= live - live / 4
+}
+
+priv fn World.apply_changes<T: std.Copy>(mut w: World<T>, c: Changes<T>) {
+    for i in 0..c.writes.len() {
+        let key = c.writes[i].agent.key
+        let state = c.writes[i].state
+        w.rows[w.slots[key] - 1].state = state
+    }
+    if c.moves.is_empty() { return }
+    if incremental(c.moves.len(), w.len(), w.grid.cells.len()) {
+        // Vacate before entering to avoid temporary overfill and unnecessary
+        // buffer growth. No model callback can see the intermediate state.
+        for movement in c.moves {
+            if w.grid.positions[movement.agent.key] != movement.cell {
+                unplace(mut w.grid, movement.agent)
+            }
+        }
+        for movement in c.moves {
+            if w.grid.positions[movement.agent.key] == UNPLACED {
+                enter(mut w.grid, movement.agent.key, movement.cell)
+            }
+        }
+        return
+    }
+    for movement in c.moves { w.grid.positions[movement.agent.key] = movement.cell }
+    for cell in mut w.grid.cells { cell.clear() }
+    if w.indexed {
+        w.active.for_each_set { id =>
+            let cell = w.grid.positions[id]
+            if cell != UNPLACED { w.grid.cells[cell].push(id) }
+        }
+        return
+    }
+    for id in 1..w.next_id() {
+        let cell = w.grid.positions[id]
+        if cell != UNPLACED { w.grid.cells[cell].push(id) }
+    }
+}
+
+/// Apply a whole batch or reject it without changing the world. Both paths
+/// clear the pending changes, so a rejected proposal cannot leak into a retry.
+pub fn World.commit<T: std.Copy>(mut w: World<T>, mut c: Changes<T>) -> bool {
+    let ok = valid(w, mut c)
+    if ok { w.apply_changes(c) }
+    c.writes.clear()
+    c.moves.clear()
+    ok
+}
+
+/// One typed proposal per participant, with None denoting an abstention.
+pub struct Phase<T: std.Copy, P: std.Copy> {
+    priv proposals: Vec<P>,
+    priv changes: Changes<T>,
+}
+
+pub fn Phase.new<T: std.Copy, P: std.Copy>() -> Phase<T, P> {
+    Phase<T, P> { proposals: [], changes: Changes.new<T>() }
+}
+
+pub fn Phase.proposals<T: std.Copy, P: std.Copy>(p: Phase<T, P>) -> [P] {
+    p.proposals.view_of()
+}
+
+/// Call the agent state's proposal method with its handle and the shared
+/// read-only world. Resolve the entire set before committing any change.
+pub fn World.phase<T: std.Copy + std.Storable, P: std.Copy + std.Storable>(mut w: World<T>, mut p: Phase<T, P>,
+    propose: (T, Agent<T>, World<T>) -> Option<P> from {},
+    resolve: (World<T>, [P], mut Changes<T>) -> bool from {}) -> bool {
+    p.proposals.clear()
+    w.each { a, state =>
+        if propose(state, a, w) is .Some(proposal) { p.proposals.push(proposal) }
+    }
+    if !resolve(w, p.proposals, mut p.changes) {
+        p.changes.writes.clear()
+        p.changes.moves.clear()
+        return false
+    }
+    w.commit(mut p.changes)
+}

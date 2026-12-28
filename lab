@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local M0 driver. Run from the repository root.
+# Local Simweft driver. Run from the repository root.
 set -euo pipefail
 cd "$(dirname "$0")"
 source tools/environment
@@ -12,16 +12,19 @@ usage() {
 Usage: ./lab COMMAND [OPTIONS]
 
   bootstrap          Fetch and verify local tools for Ubuntu 24.04 x86-64
-  test               Type-check, lint and run native Blood unit tests
+  test               Type-check, lint and run native Blood and host tests
   build              Build native and wasm32 lab modules
   verify             Test and compare full native/WASM trajectories
   browser            Compare native and headless Chromium via Playwright
-  mesa               Verify trajectories against a local Mesa checkout too
-  run MODEL          Print JSON Lines for wealth, limited, alliance or intervention
+  mesa               Compare the original four scenarios with local Mesa
+  run MODEL          Print JSON Lines for wealth, limited, alliance, intervention or claims
                      [--seed 42] [--count 32] [--steps 16] [--reverse]
                      [--backend native|wasm]
   compare A B        Locate the first differing field in two JSONL traces
   bench              Run interleaved native benchmarks [--trials 9]
+  profile            Time execution phases in an isolated build [--trials 9]
+  scale              Run the synthetic scaling matrix [--help for workloads]
+  compare-bench      Interleave M0, M1 and current releases [--trials 21]
   all                Test (also VM and guarded release), verify with Mesa, measure
 
 After bootstrap all commands are offline. Set MESA_ROOT and MESA_PYTHON
@@ -36,9 +39,15 @@ case "$action" in
     help|--help|-h) usage; exit 0 ;;
     bootstrap) exec tools/bootstrap ;;
     compare) exec python3 tools/verify.py compare "$@" ;;
-    test|build|verify|browser|mesa|run|bench|all) ;;
+    test|build|verify|browser|mesa|run|bench|profile|scale|compare-bench|all) ;;
     *) usage >&2; exit 2 ;;
 esac
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    case "$action" in
+        profile|compare-bench) exec python3 tools/performance.py "$action" "$@" ;;
+        scale) exec python3 tools/scale.py "$@" ;;
+    esac
+fi
 mkdir -p .work
 if [[ ! -x .tools/blood/blood || ! -x "$BLOOD_CC" || ! -x "$BLOOD_WASM_LD" ]]; then
     echo 'Run ./lab bootstrap to prepare the project-local tools.' >&2
@@ -50,11 +59,12 @@ unit_tests() {
     blood check --all-errors
     blood lint
     blood test --engine native
+    python3 -m unittest discover -s tools
 }
 
 modules() {
-    blood build simweft --release --emit cdylib --emit-header .work/lab.h -o .work/lab.so
-    blood build simweft --release --emit cdylib --target wasm32-unknown-unknown -o .work/lab.wasm
+    blood build bridge --release --emit cdylib --emit-header .work/lab.h -o .work/lab.so
+    blood build bridge --release --emit cdylib --target wasm32-unknown-unknown -o .work/lab.wasm
 }
 
 mesa_verify() {
@@ -89,9 +99,18 @@ case "$action" in
     mesa) modules; mesa_verify ;;
     run) modules >&2; python3 tools/verify.py run "$@" ;;
     bench) modules; measure "$@" ;;
+    profile|compare-bench)
+        modules
+        blood build measure.main --release -o .work/measure
+        python3 tools/performance.py "$action" "$@"
+        ;;
+    scale)
+        blood build measure.main --release -o .work/measure
+        python3 tools/scale.py "$@"
+        ;;
     all)
         unit_tests
-        blood test --engine vm --skip-tag host_perf
+        blood test --engine vm --skip-tag host_perf --skip-tag host_id
         blood test --engine native --release --guard
         modules
         mesa_verify

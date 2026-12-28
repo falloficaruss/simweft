@@ -1,0 +1,35 @@
+namespace bridge
+
+@derive(std.Json)
+priv struct Contestant {
+    id: u64, cell: Option<u64>, team: Option<u64>, name: Option<str>, wins: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct ClaimsFrame {
+    clock: simweft.Timeline, seed: u64, next_id: u64, rule: str, agents: Vec<Contestant>,
+    proposals: Vec<u64>, accepted: Option<u64>,
+}
+
+priv fn observe_claims(model: claims.Contest, w: simweft.World<claims.State>) -> str {
+    let agents = Vec.with_capacity<Contestant>(w.len())
+    w.each { a, state =>
+        let team: Option<u64> = .None
+        let wins: Option<u64> = .None
+        match state {
+            .Player(_) => {
+                if w.groups_of(a, .Some("player")).first() is .Some(group) { team = .Some(group.id()) }
+            }
+            .Team(score) => { wins = .Some(score) }
+        }
+        agents.push(Contestant { id: a.id(), cell: a.position(w), team, name: w.group_name(a), wins })
+    }
+    let proposals = Vec.new<u64>()
+    for offer in model.proposals() { proposals.push(offer.player.id()) }
+    let accepted: Option<u64> = .None
+    if claims.winner(w) is .Some(player) { accepted = .Some(player.id()) }
+    let rule = if model.rule == .LowestId { "lowest_id" } else { "fewest_wins" }
+    std.json.encode(ClaimsFrame {
+        clock: w.timeline(), seed: w.seed(), next_id: w.next_id(), rule, agents, proposals, accepted,
+    })
+}

@@ -1,72 +1,89 @@
 # Simweft
 
-Simweft is an experimental simulation framework written in [Blood](https://github.com/anomalyco/blood/tree/v0.0.25). It starts with agent-based models and discrete events. The first milestone asks whether a researcher can change how a model is stored or where it runs and still get the same history.
+Simweft is an experimental agent-based simulation framework written in [Blood 0.0.25](https://github.com/anomalyco/blood/tree/v0.0.25). Agents propose actions from the same starting state. The model decides which proposals win. Simweft checks the resulting changes and applies them together.
 
-Two models run today. Agents move and exchange wealth in one. In the other, agents form alliances that can form alliances of their own. Both use stable agent identities, simultaneous decisions and explicit rules for resolving competing proposals. A recurring event drives each fixed step.
+Start with fixed steps. A single event clock also lets you change a rule between steps. The same model runs natively on Linux x86-64 and as freestanding WebAssembly in Node or Chromium. The reproducibility checks cover the integer operations, model versions and seeds exercised here.
 
-**Current scope** — A research prototype with a command-line driver. The [results](STATUS.md) cover Linux x86-64 and WebAssembly running in Node and headless Chromium. The modelling API is still experimental.
+## Run your first model
 
-## Run a model
-
-The reference host is Ubuntu 24.04 x86-64 with Bash, curl, tar, dpkg, coreutils, a native build environment (`build-essential`), Python 3.11+ and Node 18+ with WebAssembly support. Benchmarks also use GNU time at `/usr/bin/time`. Run these commands from the repository root.
+On Ubuntu 24.04 x86-64, install Bash, curl, tar, dpkg, coreutils, `build-essential`, Python 3.11+ and Node 18+ with WebAssembly support. From the repository root, run
 
 ```sh
 ./lab bootstrap
-./lab verify
+./lab run claims --count 2 --steps 4 --seed 42
+```
+
+West and East each send one player to claim a single site. The two teams have IDs 1 and 2. Their players have IDs 3 and 4. Each line of output is a JSON snapshot. Look at `proposals`, `accepted` and each team's `wins`.
+
+| Step | Time | Rule | Proposals | Winner | West wins | East wins |
+|---:|---:|---|---|---|---:|---:|
+| 0 | 0 | Lowest player ID | None | Vacant | 0 | 0 |
+| 1 | 10 | Lowest player ID | 3, 4 | 3 | 1 | 0 |
+| 2 | 20 | Fewest team wins | 3, 4 | 4 | 1 | 1 |
+| 3 | 30 | Fewest team wins | 3, 4 | 3 | 2 | 1 |
+| 4 | 40 | Fewest team wins | 3, 4 | 4 | 2 | 2 |
+
+The signal at time 15 changes the rule before step two. Ties still go to the lowest player ID. The [claims tutorial](examples/claims/README.md) shows how to cancel this signal and compare the winners in Blood. Its [model](examples/claims/model.blood) depends only on the [Simweft package](simweft/README.md).
+
+Bootstrap verifies pinned archives and installs Blood, Clang 18 and the WebAssembly linker under `.tools/`. It uses compatible system LLVM libraries when available. Blood also uses the user's compiler cache. Builds and measurements go into `.work/`. Once set up, the driver runs offline.
+
+## Explore the models
+
+| Model | One step | Maximum initial count |
+|---|---|---:|
+| [`claims`](examples/claims/model.blood) | Players compete for a site, then the winning team scores. The policy changes at time 15. | 256 players |
+| [`wealth`](models/wealth.blood) | Move on a torus, then give a coin to a cellmate if possible. | 256 agents |
+| `limited` | Each recipient accepts only the lowest-ID donor's offer. | 256 agents |
+| `intervention` | Switch from unlimited to limited receipts at time 15. | 256 agents |
+| [`alliance`](models/alliance.blood) | Pairs with mutual gains compete to form groups that can form further alliances. | 64 founders |
+
+The defaults are 32 initial participants, 16 steps and seed 42. The command accepts at least one participant, 0–64 steps and an unsigned 64-bit seed. Use a lossless JSON reader for large integers. The claims model uses no random draws.
+
+To see how a receipt rule changes the same proposed transfers, run
+
+```sh
 ./lab run wealth --count 3 --steps 1 --seed 40
 ./lab run limited --count 3 --steps 1 --seed 40
 ```
 
-Seed 40 makes a conflict easy to see. Three agents start with one coin each. They all move to cell 2. Agents 2 and 3 offer their coins to agent 1, who offers a coin to agent 2.
+All three agents arrive in cell 2. Agents 2 and 3 offer coins to agent 1, who offers a coin to agent 2. Accepting every transfer gives balances `[2, 1, 0]`. With limited receipts, agent 3 keeps its coin and the balances are `[1, 1, 1]`.
 
-| Receipt rule | Agent 1 | Agent 2 | Agent 3 |
-|---|---:|---:|---:|
-| Accept every offer | 2 | 1 | 0 |
-| Accept the lowest-ID donor per recipient | 1 | 1 | 1 |
-
-Only the rule changed. With limited receipts, agent 3 keeps its coin because agent 2's offer wins. Both runs conserve all three coins.
-
-Bootstrap verifies pinned archives and installs Blood 0.0.25, Clang 18 and the WebAssembly linker under `.tools/`. It uses compatible system LLVM libraries when available. Blood keeps a separate compiler cache under the user's cache directory. Builds and measurements go into `.work/`. After setup the experiments can run offline.
-
-Each output line is one JSON snapshot. Step zero is the initial state. Each following snapshot records a completed step, including the logical clock, pending events and agents in ID order.
-
-| Model | What changes in one step | Maximum initial agents |
-|---|---|---:|
-| `wealth` | Move on a torus, then give one coin to a cellmate if possible | 256 |
-| `limited` | Each recipient accepts only the lowest-ID donor's offer | 256 |
-| `intervention` | A scheduled event switches from unlimited to limited receipts between steps one and two | 256 |
-| `alliance` | Pairs that benefit both parties compete to form higher-level groups | 64 |
-
-Defaults are 32 initial agents, 16 steps and seed 42. Acceptable values are at least one agent, 0–64 steps and an unsigned 64-bit seed. Large integers in a trace require a lossless JSON reader.
-
-## Reproduce an experiment
+## Reproduce a run
 
 ```sh
-./lab run alliance --count 17 --steps 6 --seed 42 > .work/native.jsonl
-./lab run alliance --count 17 --steps 6 --seed 42 --backend wasm --reverse > .work/wasm.jsonl
+mkdir -p .work
+./lab run claims --count 2 --steps 4 --seed 42 > .work/native.jsonl
+./lab run claims --count 2 --steps 4 --seed 42 --backend wasm --reverse > .work/wasm.jsonl
 ./lab compare .work/native.jsonl .work/wasm.jsonl
+./lab verify
 ```
 
-`--reverse` reverses the physical rows before each activation. The comparison reports the first differing field. `./lab verify` also checks the raw bytes, repeats runs in a single instance, validates invariants and compares the results with [saved fingerprints](tests/trajectories.json).
+`--reverse` reverses physical storage before each activation. `compare` reports the first differing field. `verify` also compares the raw bytes for repeated runs, checks model invariants and verifies [the four original fingerprints](tests/trajectories.json) and [the claims fingerprint](tests/claims.json). Its deliberately injected one-coin error tests the diagnostic.
+
+Each of the five scenarios runs under 24 configurations, for 1,490 reference snapshots including initialization. The checks repeat each configuration twice normally and once with reversed storage on each target. The claims control predicts the full sequence of winners and scores from the player count and step. The optional Mesa controls cover the other four scenarios.
 
 | Command | Purpose |
 |---|---|
-| `./lab test` | Type-check, lint and run native Blood tests |
+| `./lab test` | Type-check, lint and run native Blood tests and host-side benchmark controls |
 | `./lab build` | Build the native library, C header and WebAssembly module |
-| `./lab verify` | Run tests and check native and WebAssembly trajectories |
-| `./lab browser` | Run the same trajectory checks with headless Chromium |
-| `./lab mesa` | Compare both targets with the local Mesa controls |
-| `./lab bench --trials 9` | Measure native storage layouts and both models |
-| `./lab all` | Run native, VM and guarded release tests, cross-target verification, Mesa controls and benchmarks |
+| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories |
+| `./lab browser` | Use headless Chromium for the WebAssembly comparison |
+| `./lab mesa` | Include the separate Mesa controls |
+| `./lab bench --trials 9` | Measure native storage layouts and all three models with GNU time available at `/usr/bin/time` |
+| `./lab profile` | Time proposal, resolution, validation, commit and alliance work in an isolated native build |
+| `./lab scale --sizes 1000 10000` | Measure iteration, population churn, grid moves and membership queries |
+| `./lab compare-bench` | Interleave available native releases and check steady-state allocations |
+| `./lab all` | Run native, portable VM and guarded release tests, verify with Mesa, then benchmark |
 
-The optional browser check uses a blank, offline Chromium page. Set `BROWSER_PYTHON` to a Python interpreter with Playwright and its Chromium executable installed. The driver tries `python3`, then the local Mesa environment if needed. Playwright is optional for every other command.
+The [benchmark guide](benchmarks/README.md) explains reference builds, resource limits and how to read the raw samples. The full scaling suite covers up to one million agents and runs separately from `./lab all`.
 
-The Mesa checks require Git, a separate checkout of the development branch described in the [model notes](docs/research/models.md), and a Python environment with its dependencies. The driver defaults to `../mesa` and `~/miniforge3/envs/mesa/bin/python`. Override these with `MESA_ROOT` and `MESA_PYTHON`. The checkout stays read-only. All other commands work without Mesa.
+For `browser`, set `BROWSER_PYTHON` to a Python interpreter with Playwright and its Chromium executable installed. The driver tries `python3` and then the local Mesa environment by default. The browser runs a blank page offline.
 
-## Explore the design
+For `mesa` and `all`, supply Git, a separate Mesa checkout and a Python environment with its dependencies. The [control](tools/mesa_reference.py) uses the experimental meta-agent API from branch `meta-agent-method-cycle`, tested at `87656e82f65c6c39a76d0bb6d5010fe0b76a79bf`. Set `MESA_ROOT` and `MESA_PYTHON` to override `../mesa` and `~/miniforge3/envs/mesa/bin/python`. The checkout stays read-only. All other commands work without Mesa.
 
-- [Vision](VISION.md), [roadmap](ROADMAP.md) and [M0 plan](PLAN.md)
-- [Results and known limits](STATUS.md)
-- [Design research](docs/research/README.md), [reference models](docs/research/models.md) and [measurements](docs/research/measurements.md)
-- [Architecture decisions](docs/decisions/README.md)
-- [Blood experiments](experiments/), [benchmarks](benchmarks/) and [verification tools](tools/)
+## Repository guide
+
+- [`simweft/`](simweft/README.md) contains the modelling API. Its interfaces are experimental.
+- [`examples/claims/`](examples/claims/) and [`models/`](models/) are ordinary consumers of the package.
+- [`harness/`](harness/) owns the test exports and JSON snapshots. The library has no host bindings.
+- [`tools/`](tools/) contains the host adapters and verification code. [`benchmarks/`](benchmarks/) measures updates separately from trace generation.

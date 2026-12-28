@@ -1,0 +1,93 @@
+namespace claims
+
+// West and East share one vacant site in the middle of a three-cell grid.
+pub const SITE: u64 = 1
+priv const CHANGE_RULE: u64 = 1
+
+@derive(Copy, Eq)
+pub enum State { Player { home: u64 }, Team { wins: u64 } }
+
+@derive(Copy, Eq)
+pub enum Rule { LowestId, FewestWins }
+
+@derive(Copy)
+pub struct Claim { pub player: simweft.Agent<State>, pub team: simweft.Agent<State> }
+
+pub struct Contest {
+    pub rule: Rule,
+    pub rule_change: u64,
+    priv round: simweft.Phase<State, Claim>,
+}
+
+pub fn Contest.proposals(model: Contest) -> [Claim] { model.round.proposals() }
+
+pub fn winner(w: simweft.World<State>) -> Option<simweft.Agent<State>> {
+    w.first_occupant(SITE)
+}
+
+// Each player proposes against the same start-of-round world. Teams are
+// agents too. They hold the score and abstain from claiming the site.
+pub fn State.propose(state: State, me: simweft.Agent<State>, w: simweft.World<State>) -> Option<Claim> {
+    if state is .Team { .. } { return .None }
+    let team = w.first_group_of(me, .Some("player"))?
+    .Some(Claim { player: me, team })
+}
+
+priv fn resolve(w: simweft.World<State>, rule: Rule, proposals: [Claim],
+    mut accepted: simweft.Changes<State>) -> bool {
+    let best: Option<Claim> = .None
+    let score: u64 = 0
+    for offer in proposals {
+        if !w.live(offer.player) { continue }
+        let .Some(.Team(wins)) = offer.team.read(w) else { continue }
+        if best is .Some(previous) {
+            if rule == .FewestWins && wins > score { continue }
+            if (rule == .LowestId || wins == score) && offer.player.id() >= previous.player.id() { continue }
+        }
+        best = .Some(offer)
+        score = wins
+    }
+    if best is .Some(chosen) {
+        accepted.place(chosen.player, SITE)
+        accepted.set(chosen.team, .Team(score + 1))
+    }
+    true
+}
+
+priv fn play(mut model: Contest, mut w: simweft.World<State>) -> bool {
+    // The previous lease expires before anybody makes a new decision.
+    if winner(w) is .Some(previous) {
+        let .Some(.Player(home)) = previous.read(w) else { return false }
+        if !w.place(previous, home) { return false }
+    }
+    let rule = model.rule
+    w.phase(mut model.round, State.propose, { start, offers, accepted =>
+        resolve(start, rule, offers, mut accepted)
+    })
+}
+
+priv fn intervene(mut model: Contest, mut w: simweft.World<State>, code: u64) -> bool {
+    if code != CHANGE_RULE { return false }
+    model.rule = .FewestWins
+    true
+}
+
+pub fn Contest.new(players: u64, seed: u64) -> Option<simweft.Simulation<State, Contest>> {
+    let w = simweft.World.new<State>(seed)
+    let grid = simweft.Grid.new(3, 1, .Bounded, .None)?
+    if !w.install_grid(move grid) || !w.set_capacity(SITE, .Some(1)) { return .None }
+    let west = w.group("West", [], .Team(0)) ?? return .None
+    let east = w.group("East", [], .Team(0)) ?? return .None
+    for i in 0..players {
+        let home: u64 = if i % 2 == 0 { 0 } else { 2 }
+        let player = w.add(.Player(home))
+        let team = if home == 0 { west } else { east }
+        w.add_member(team, player, "player") ?? return .None
+        if !w.place(player, home) { return .None }
+    }
+    let rule_change = w.schedule(15, 0, CHANGE_RULE)?
+    let model = Contest { rule: .LowestId, rule_change, round: simweft.Phase.new<State, Claim>() }
+    let sim = simweft.Simulation.new(move w, move model, play)
+    sim.on_signal(intervene)
+    .Some(sim)
+}

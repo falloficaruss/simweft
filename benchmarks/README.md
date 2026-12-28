@@ -1,0 +1,64 @@
+# Measuring Simweft
+
+Run `./lab verify` before comparing performance. The trajectory checks cover the five reference scenarios. The native benchmarks measure update work separately from trace generation. All commands run from the repository root after `./lab bootstrap` and require GNU time at `/usr/bin/time`. The scaling experiments also use `prlimit` from util-linux.
+
+```sh
+./lab bench
+./lab profile
+./lab scale --sizes 1000 10000
+./lab compare-bench
+```
+
+The default reports are `.work/measurements.json`, `.work/profile.json`, `.work/scale.json` and `.work/compare-bench.json`. The last three commands accept `--output PATH`. Keep each report with its compiler versions, processor, binary digests, configuration, checksums and individual samples.
+
+## Reading the results
+
+Each sample runs a fresh native release process. The driver rotates which variant runs first and discards one warm-up process per case and variant. It checks every checksum, including warm-ups. The median of each field is computed independently. Blood counts cumulative heap allocation calls and bytes in each timed interval. Peak RSS in KiB covers the entire process, including construction and the untimed checks.
+
+`./lab bench` runs nine measured trials by default. It covers the original layout experiments and 64 steps of each model at seed 42. The [layout workloads](layout.blood) have a scalar checksum. The [model workloads](models.blood) compare their final checksums with an untimed native trace.
+
+`./lab profile` builds a separate, temporary source tree and instruments the actual callbacks there. It reports proposal collection, resolution, validation, state writes and grid maintenance. Alliance has its own pair selection and group creation phases. The ordinary build runs alongside the instrumented one so that timing overhead is visible. Counters can change code generation. Use the uninstrumented measurements for performance comparisons. The default is nine measured trials of 1,024 steps. Pass `--steps 64` for shorter runs.
+
+## Comparing releases
+
+`./lab compare-bench` runs 21 measured trials per variant at 64 and 1,024 steps. It reports the median, 10th and 90th percentile update times in the JSON, plus throughput and allocations. The current release also runs 512 warm-up steps followed by 512 timed steps in the same process. That interval checks whether the warmed model still allocates. The warm-up work is included in its initialization figures.
+
+| Workload | Initial population | Advisory time budget |
+|---|---:|---|
+| Wealth | 256 wallets | 1.25 × M0 |
+| Alliance | 64 founders | 1.10 × M0 |
+| Claims | 256 players | 1.00 × M1 |
+
+The driver looks for `.work/m0/measure` and `.work/m1/measure`. If M0 is missing and Git contains `81d91173e0ccca8c5d85be0becdf3345f555a2c2`, the driver builds its Blood sources in a temporary directory. M1 requires a saved release executable. You can supply both paths explicitly.
+
+```sh
+./lab compare-bench --m0 path/to/m0/measure --m1 path/to/m1/measure
+```
+
+Build each reference from that version's own workspace with `blood build measure.main --release -o PATH` using the same toolchain. The driver names any unavailable references and omits their ratios. M0 predates claims. At 1,024 steps the driver checks fixed reference sums recorded before optimization. Only the shorter runs have full trace controls. Equal final sums alone cannot establish equivalent trajectories.
+
+## Scaling the engine
+
+`./lab scale` runs three measured trials at 1,000, 10,000, 100,000 and 1,000,000 agents. These [synthetic workloads](scale.blood) use the public library independently of the example models and the CLI trace limits. The [host](../tools/scale.py) predicts the expected checksums using scalar calculations. Select one suite or pass `--sizes` for smaller runs.
+
+| Suite | Operation | Meaning of the printed factor |
+|---|---|---|
+| `iteration` | Visit all live IDs 64 times | Zero retired |
+| `churn` | Retire a dispersed 10%, 50%, 90% or 99% of issued IDs, then visit survivors 64 times | Retired percentage |
+| `churn`, turnover row | Replace the oldest tenth of the population 100 times, then time a final ordered scan separately | Replacements per round |
+| `membership` | Build flat, overlapping and nested groups, then make two upward passes and two downward passes | Number of groups |
+| `grid` | Rotate an ID prefix through its original positions eight times, preserving final capacities | Number of movers |
+
+Turnover keeps the live population fixed. The directory payload is eight bytes per issued ID plus one reserved slot. Allocator capacity, rows, bitmaps and optional grid state are additional costs. Membership uses up to 128 groups, with a second group per member in the overlap case and a common root in the nested case. The two directions must agree with each other and the independent edge sum. The nested traversal also checks its leaf count after timing.
+
+Grids use four cells per agent, one cell per agent, or about eight agents per cell. Capacities are unlimited (printed as zero), one and eight, excluding infeasible combinations. The requested movement fractions are 0.1%, 1%, 10%, 50% and 100%, rounded down with a minimum of two for a nontrivial rotation. The report contains the actual counts. A printed zero capacity in this driver denotes the unlimited workload. In a model, `.Some(0)` blocks a cell.
+
+```sh
+./lab scale --suite churn --sizes 100000 --trials 5
+./lab scale --baseline-library path/to/m1/simweft
+./lab scale --calibrate --sizes 1000 10000 100000
+```
+
+`--baseline-library` builds the current workloads against a saved compatible package. `--baseline PATH` instead accepts a prebuilt executable supporting the same workloads. `--calibrate` compares the ordinary strategy with forced incremental updates and forced rebuilds in isolated builds over a finer grid of movement densities. No runtime switch or profiling counter is added to the modelling API.
+
+A scale sample has a 90-second timeout and a default address-space budget of 768 MiB. `--memory-mib` sets the budget. The report records a skipped case when its estimated working set exceeds the budget, a bounded process runs out of memory or a sample times out. A failed invariant, checksum mismatch or unrelated process failure stops the command. Large suites are separate from `./lab all`.

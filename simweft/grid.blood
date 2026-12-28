@@ -1,0 +1,214 @@
+namespace simweft
+
+@derive(Copy, Eq, Show)
+pub enum Boundary { Bounded, Torus }
+
+priv const UNPLACED: u64 = std.u64.MAX
+
+priv struct Moore { cells: [u64; 8], count: u64 }
+
+/// Row-major cells. None means unlimited capacity, Some(0) blocks a cell.
+/// Only the world can attach identities or mutate occupancy.
+pub struct Grid {
+    priv width: u64,
+    priv height: u64,
+    priv boundary: Boundary,
+    priv constrained: u64,
+    priv limits: Vec<u64>,
+    priv cells: Vec<Vec<u64>>,
+    priv positions: Vec<u64>,
+    priv cache: Vec<Moore>,
+}
+
+priv fn empty_grid() -> Grid {
+    Grid { width: 0, height: 0, boundary: .Bounded, constrained: 0, limits: [], cells: [], positions: [], cache: [] }
+}
+
+pub fn Grid.new(width: u64, height: u64, boundary: Boundary, capacity: Option<u64>) -> Option<Grid> {
+    if width == 0 || height == 0 || width > std.u64.MAX / height { return .None }
+    let size = width * height
+    if size > std.u64.MAX / std.mem.size_of<Vec<u64>>() { return .None }
+    let limit = capacity ?? std.u64.MAX
+    .Some(Grid {
+        width, height, boundary, constrained: if limit == std.u64.MAX { 0 } else { size },
+        limits: Vec.filled<u64>(size, limit),
+        cells: Vec.filled<Vec<u64>>(size, []), positions: [], cache: [],
+    })
+}
+
+pub fn Grid.cell(g: Grid, x: u64, y: u64) -> Option<u64> {
+    if x >= g.width || y >= g.height { return .None }
+    .Some(y * g.width + x)
+}
+
+pub fn Grid.coordinates(g: Grid, cell: u64) -> Option<(u64, u64)> {
+    if cell >= g.cells.len() { return .None }
+    .Some((cell % g.width, cell / g.width))
+}
+
+// Offsets 0, 1, 2 correspond to -1, 0, +1.
+priv fn offset(at: u64, n: u64, delta: u64, boundary: Boundary) -> Option<u64> {
+    if delta == 0 {
+        if at > 0 { return .Some(at - 1) }
+        if boundary == .Torus { return .Some(n - 1) }
+    } else if delta == 1 {
+        return .Some(at)
+    } else {
+        if at + 1 < n { return .Some(at + 1) }
+        if boundary == .Torus { return .Some(0) }
+    }
+    .None
+}
+
+priv fn adjacent(g: Grid, cell: u64, direction: u64) -> Option<u64> {
+    let k = if direction < 4 { direction } else { direction + 1 }
+    let x = offset(cell % g.width, g.width, k % 3, g.boundary)?
+    let y = offset(cell / g.width, g.height, k / 3, g.boundary)?
+    .Some(y * g.width + x)
+}
+
+priv fn neighbours_at(g: Grid, cell: u64) -> Moore {
+    let result = Moore { cells: [0; 8], count: 0 }
+    for i in 0u64..8 {
+        let .Some(target) = adjacent(g, cell, i) else { continue }
+        if target == cell || result.cells[0..result.count].any({ c => c == target }) { continue }
+        result.cells[result.count] = target
+        result.count += 1
+    }
+    result
+}
+
+/// Optional for grids with frequent moves. Only geometry is cached, so
+/// placement and capacity changes never invalidate the table.
+pub fn Grid.cache_neighbours(mut g: Grid) {
+    if !g.cache.is_empty() { return }
+    g.cache = Vec.with_capacity<Moore>(g.cells.len())
+    for cell in 0..g.cells.len() {
+        let neighbours = neighbours_at(g, cell)
+        g.cache.push(neighbours)
+    }
+}
+
+/// Moore neighbours in offset order, skipping self and duplicates on tiny tori.
+pub fn Grid.moore(g: Grid, cell: u64) -> Vec<u64> {
+    if cell >= g.cells.len() { return [] }
+    if g.cache.is_empty() { return neighbours_at(g, cell).list() }
+    g.cache[cell].list()
+}
+
+priv fn Moore.list(n: Moore) -> Vec<u64> { n.cells[0..n.count].to_vec() }
+
+priv fn Moore.pick(n: Moore, id: u64, mixed_seed: u64, step: u64, purpose: u64) -> Option<u64> {
+    if n.count == 0 { return .None }
+    // A full neighbourhood has a constant bound, so no division is needed.
+    if n.count == 8 { return .Some(n.cells[draw(id, mixed_seed, step, purpose, 8)]) }
+    .Some(n.cells[draw(id, mixed_seed, step, purpose, n.count)])
+}
+
+pub fn World.install_grid<T: std.Copy>(mut w: World<T>, move grid: Grid) -> bool {
+    if !w.grid.cells.is_empty() { return false }
+    grid.positions = Vec.filled<u64>(w.next_id(), UNPLACED)
+    w.grid = move grid
+    true
+}
+
+pub fn World.set_capacity<T: std.Copy>(mut w: World<T>, cell: u64, capacity: Option<u64>) -> bool {
+    let limit = capacity ?? std.u64.MAX
+    if cell >= w.grid.cells.len() || limit < w.grid.cells[cell].len() { return false }
+    let old = w.grid.limits[cell]
+    if old == limit { return true }
+    if old == std.u64.MAX { w.grid.constrained += 1 }
+    if limit == std.u64.MAX { w.grid.constrained -= 1 }
+    w.grid.limits[cell] = limit
+    true
+}
+
+pub fn World.cell<T: std.Copy>(w: World<T>, x: u64, y: u64) -> Option<u64> { w.grid.cell(x, y) }
+pub fn World.coordinates<T: std.Copy>(w: World<T>, cell: u64) -> Option<(u64, u64)> { w.grid.coordinates(cell) }
+pub fn World.moore<T: std.Copy>(w: World<T>, cell: u64) -> Vec<u64> { w.grid.moore(cell) }
+
+pub fn World.occupants<T: std.Copy>(w: World<T>, cell: u64) -> AgentSet<T> {
+    let handles = Vec.new<Agent<T>>()
+    if cell < w.grid.cells.len() {
+        for id in w.grid.cells[cell] {
+            handles.push(Agent<T> { owner: w.owner.get(), key: id })
+        }
+    }
+    AgentSet { handles }
+}
+
+/// The lowest-ID occupant, without allocating an AgentSet.
+pub fn World.first_occupant<T: std.Copy>(w: World<T>, cell: u64) -> Option<Agent<T>> {
+    if cell >= w.grid.cells.len() || w.grid.cells[cell].is_empty() { return .None }
+    w.agent(w.grid.cells[cell][0])
+}
+
+pub fn Agent.position<T: std.Copy>(a: Agent<T>, w: World<T>) -> Option<u64> {
+    if !w.live(a) || w.grid.cells.is_empty() { return .None }
+    let cell = w.grid.positions[a.key]
+    if cell == UNPLACED { return .None }
+    .Some(cell)
+}
+
+// Keeping the two sampling routines out of line lets Blood fit small agent
+// methods into the proposal loop even when grid geometry has several cases.
+@inline(never)
+pub fn Agent.choose_neighbour<T: std.Copy>(a: Agent<T>, w: World<T>, purpose: u64) -> Option<u64> {
+    let cell = a.position(w)?
+    if !w.grid.cache.is_empty() {
+        return w.grid.cache[cell].pick(a.key, w.mixed_seed, w.ticks, purpose)
+    }
+    if w.grid.boundary == .Torus && w.grid.width >= 3 && w.grid.height >= 3 {
+        return adjacent(w.grid, cell, draw(a.key, w.mixed_seed, w.ticks, purpose, 8))
+    }
+    neighbours_at(w.grid, cell).pick(a.key, w.mixed_seed, w.ticks, purpose)
+}
+
+/// Uniformly sample another occupant without allocating a temporary collection.
+@inline(never)
+pub fn Agent.cellmate<T: std.Copy>(a: Agent<T>, w: World<T>, purpose: u64) -> Option<Agent<T>> {
+    let cell = a.position(w)?
+    let ids = w.grid.cells[cell].view_of()
+    if ids.len < 2 { return .None }
+    let k = draw(a.key, w.mixed_seed, w.ticks, purpose, ids.len - 1)
+    let j = if ids[k] < a.key { k } else { k + 1 }
+    .Some(Agent<T> { owner: a.owner, key: ids[j] })
+}
+
+// The caller has checked the grid and the identity.
+priv fn unplace<T: std.Copy>(mut g: Grid, a: Agent<T>) {
+    let cell = g.positions[a.key]
+    if cell == UNPLACED { return }
+    let i = g.cells[cell].binary_search(a.key) ?? { assert false; return }
+    let _ = g.cells[cell].remove_copy(i) ?? { assert false; return }
+    g.positions[a.key] = UNPLACED
+}
+
+pub fn World.unplace<T: std.Copy>(mut w: World<T>, a: Agent<T>) -> bool {
+    if a.position(w).is_none() { return false }
+    unplace(mut w.grid, a)
+    true
+}
+
+// Only called after validation, with an unplaced live ID. Preserve canonical
+// occupant order even if a resolver submitted changes in reverse order.
+priv fn enter(mut g: Grid, id: u64, cell: u64) {
+    let n = g.cells[cell].len()
+    if n == 0 || g.cells[cell][n - 1] < id {
+        g.cells[cell].push(id)
+    } else {
+        let i = std.slice.partition_point(g.cells[cell], { other => other < id })
+        g.cells[cell].insert_copy(i, id) ?? { assert false }
+    }
+    g.positions[id] = cell
+}
+
+/// Either the entire move succeeds or the original position is preserved.
+pub fn World.place<T: std.Copy>(mut w: World<T>, a: Agent<T>, cell: u64) -> bool {
+    if !w.live(a) || cell >= w.grid.cells.len() { return false }
+    if w.grid.positions[a.key] == cell { return true }
+    if w.grid.cells[cell].len() >= w.grid.limits[cell] { return false }
+    unplace(mut w.grid, a)
+    enter(mut w.grid, a.key, cell)
+    true
+}

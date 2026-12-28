@@ -1,0 +1,181 @@
+namespace simweft
+
+/// A typed, copyable handle. Only id() is part of the model's history.
+@derive(Copy, Eq, Ord)
+pub struct Agent<T: std.Copy> { priv owner: u64, priv key: u64 }
+
+// Host uniqueness protects handles at runtime. It must not leak into
+// deterministic output when an agent is printed or interpolated.
+impl<T: std.Copy> std.Show for Agent<T> {
+    fn show(a: Agent<T>, mut s: str) { s.push("Agent(${a.key})") }
+}
+
+pub fn Agent.id<T: std.Copy>(a: Agent<T>) -> u64 { a.key }
+
+@derive(Copy)
+priv struct Row<T: std.Copy> { id: u64, state: T }
+
+/// Keep a snapshot of handles in deterministic order. Removed agents retain
+/// their identity in an old selection but no longer resolve in the world.
+pub struct AgentSet<T: std.Copy> { priv handles: Vec<Agent<T>> }
+
+pub fn AgentSet.items<T: std.Copy>(s: AgentSet<T>) -> [Agent<T>] { s.handles.view_of() }
+pub fn AgentSet.len<T: std.Copy>(s: AgentSet<T>) -> u64 { s.handles.len() }
+pub fn AgentSet.is_empty<T: std.Copy>(s: AgentSet<T>) -> bool { s.handles.is_empty() }
+
+pub fn AgentSet.filter<T: std.Copy>(s: AgentSet<T>, keep: Agent<T> -> bool) -> AgentSet<T> {
+    AgentSet { handles: s.handles.filter(keep) }
+}
+
+pub fn AgentSet.first<T: std.Copy>(s: AgentSet<T>) -> Option<Agent<T>> {
+    s.handles.get_cloned(0)
+}
+
+/// Slots are one-based, with zero reserved for retired IDs. The private cell
+/// prevents structural cloning of a world with a second copy of its identity.
+pub struct World<T: std.Copy> {
+    priv owner: std.cell.Cell<u64>,
+    priv rows: Vec<Row<T>>,
+    priv slots: Vec<u64>,
+    priv ordered: bool,
+    priv indexed: bool,
+    priv active: std.BitSet,
+    priv seed_value: u64,
+    priv mixed_seed: u64,
+    priv ticks: u64,
+    priv clock: Clock,
+    priv names: Vec<Group<T>>,
+    priv by_name: Vec<u64>,
+    priv edges: Vec<Membership<T>>,
+    priv downward: Vec<Members>,
+    priv grid: Grid,
+}
+
+pub fn World.new<T: std.Copy>(seed: u64) -> World<T> {
+    World.with_capacity<T>(seed, 0)
+}
+
+pub fn World.with_capacity<T: std.Copy>(seed: u64, capacity: u64) -> World<T> {
+    make_world<T>(seed, capacity, std.sync.next_unique_id())
+}
+
+priv fn make_world<T: std.Copy>(seed: u64, capacity: u64, owner: u64) -> World<T> {
+    let slots = Vec.with_capacity<u64>(capacity + 1)
+    slots.push(0)
+    let clock = Clock.new()
+    let _ = clock.every(TICK, 0, .Tick)
+    World {
+        owner: std.cell.Cell.new(owner), rows: Vec.with_capacity<Row<T>>(capacity),
+        slots, ordered: true, indexed: false, active: std.BitSet.new(),
+        seed_value: seed, mixed_seed: mix(seed), ticks: 0, clock,
+        names: [], by_name: [], edges: [], downward: [], grid: empty_grid(),
+    }
+}
+
+pub fn World.next_id<T: std.Copy>(w: World<T>) -> u64 { w.slots.len() }
+pub fn World.len<T: std.Copy>(w: World<T>) -> u64 { w.rows.len() }
+pub fn World.seed<T: std.Copy>(w: World<T>) -> u64 { w.seed_value }
+
+pub fn World.add<T: std.Copy>(mut w: World<T>, state: T) -> Agent<T> {
+    let id = w.next_id()
+    w.rows.push(Row { id, state })
+    w.slots.push(w.rows.len())
+    if w.indexed {
+        if w.len() > id / 5 {
+            w.active = std.BitSet.new()
+            w.indexed = false
+        } else {
+            let _ = w.active.set(id)
+        }
+    }
+    if !w.grid.cells.is_empty() { w.grid.positions.push(UNPLACED) }
+    Agent<T> { owner: w.owner.get(), key: id }
+}
+
+pub fn World.agent<T: std.Copy>(w: World<T>, id: u64) -> Option<Agent<T>> {
+    if id >= w.slots.len() || w.slots[id] == 0 { return .None }
+    .Some(Agent<T> { owner: w.owner.get(), key: id })
+}
+
+pub fn World.agents<T: std.Copy>(w: World<T>) -> AgentSet<T> {
+    let handles = Vec.with_capacity<Agent<T>>(w.len())
+    w.each { a, _ => handles.push(a) }
+    AgentSet { handles }
+}
+
+pub fn World.live<T: std.Copy>(w: World<T>, a: Agent<T>) -> bool {
+    a.owner == w.owner.get() && a.key < w.slots.len() && w.slots[a.key] != 0
+}
+
+pub fn Agent.read<T: std.Copy>(a: Agent<T>, w: World<T>) -> Option<T> {
+    if !w.live(a) { return .None }
+    .Some(w.rows[w.slots[a.key] - 1].state)
+}
+
+pub fn World.set<T: std.Copy>(mut w: World<T>, a: Agent<T>, state: T) -> bool {
+    if !w.live(a) { return false }
+    let i = w.slots[a.key] - 1
+    w.rows[i].state = state
+    true
+}
+
+pub fn World.remove<T: std.Copy>(mut w: World<T>, a: Agent<T>) -> bool {
+    if !w.live(a) { return false }
+    if !w.grid.cells.is_empty() { unplace(mut w.grid, a) }
+    if !w.edges.is_empty() { detach(mut w.edges, mut w.downward, a) }
+    if !w.names.is_empty() { forget_name(mut w.names, mut w.by_name, a) }
+    let i = w.slots[a.key] - 1
+    let _ = w.rows.swap_remove(i) ?? return false
+    w.slots[a.key] = 0
+    if i < w.rows.len() {
+        w.slots[w.rows[i].id] = i + 1
+        w.ordered = false
+    }
+    if w.rows.len() < 2 { w.ordered = true }
+    // Avoid scanning retired IDs in sparse worlds. Separate thresholds for
+    // building and dropping the bitmap prevent thrashing near the crossover.
+    if w.indexed {
+        let _ = w.active.clear(a.key)
+    } else if w.next_id() > 64 && w.len() <= (w.next_id() - 1) / 10 {
+        w.active = std.BitSet.with_capacity(w.next_id())
+        for row in w.rows { let _ = w.active.set(row.id) }
+        w.indexed = true
+    }
+    true
+}
+
+/// Diagnostic used by the portability harness. Logical order is unchanged.
+pub fn World.reverse_storage<T: std.Copy>(mut w: World<T>) {
+    let n = w.rows.len()
+    if n > 1 { w.ordered = false }
+    for i in 0..(n / 2) {
+        let j = n - 1 - i
+        w.rows.swap(i, j)
+        w.slots[w.rows[i].id] = i + 1
+        w.slots[w.rows[j].id] = j + 1
+    }
+}
+
+/// Visit a live population in stable identity order without materializing a set.
+@inline
+pub fn World.each<T: std.Copy>(w: World<T>, visit: (Agent<T>, T) -> ()) {
+    // Appends and tail removals preserve ID order. A swap or a diagnostic
+    // reversal switches iteration to the stable ID directory.
+    let owner = w.owner.get()
+    let ordered = w.ordered
+    let indexed = !ordered && w.indexed
+    let end = if ordered { w.len() + 1 } else { w.next_id() }
+    let i: u64 = 1
+    while i < end {
+        if indexed {
+            let .Some(next) = w.active.next_set(i) else { break }
+            i = next
+        }
+        let slot = if ordered { i } else { w.slots[i] }
+        if slot != 0 {
+            let row = w.rows[slot - 1]
+            visit(Agent<T> { owner, key: row.id }, row.state)
+        }
+        i += 1
+    }
+}

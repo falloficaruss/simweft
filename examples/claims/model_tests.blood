@@ -1,0 +1,86 @@
+namespace claims
+
+priv fn wins(w: simweft.World<State>, id: u64) -> Option<u64> {
+    let team = w.agent(id)?
+    let .Team(score) = team.read(w)? else { return .None }
+    .Some(score)
+}
+
+@tag("host_id")
+test "a scheduled rule change shares the site and breaks ties by player ID" {
+    let .Some(sim) = Contest.new(4, 42) else { assert false; return }
+    assert sim.world.groups().len == 2
+    assert sim.world.memberships().len() == 4
+    assert sim.model.proposals().len == 0
+    assert winner(sim.world).is_none()
+    assert sim.step() && sim.model.rule == .LowestId
+    assert sim.model.proposals().len == 4
+    let .Some(first) = winner(sim.world) else { assert false; return }
+    assert first.id() == 3
+    assert wins(sim.world, 1) == .Some(1)
+    assert wins(sim.world, 2) == .Some(0)
+    assert sim.step() && sim.model.rule == .FewestWins
+    assert first.position(sim.world) == .Some(0)
+    let .Some(second) = winner(sim.world) else { assert false; return }
+    assert second.id() == 4
+    assert wins(sim.world, 1) == .Some(1)
+    assert wins(sim.world, 2) == .Some(1)
+    assert sim.step()
+    assert winner(sim.world) == .Some(first)
+    assert sim.world.occupants(SITE).len() == 1
+}
+
+@tag("host_id")
+test "an empty team cannot win and two empty teams leave a vacancy" {
+    let .Some(sim) = Contest.new(1, 0) else { assert false; return }
+    assert sim.run(3)
+    assert wins(sim.world, 1) == .Some(3)
+    assert wins(sim.world, 2) == .Some(0)
+    let .Some(last) = winner(sim.world) else { assert false; return }
+    assert sim.world.remove(last)
+    assert sim.step()
+    assert winner(sim.world).is_none()
+    assert sim.model.proposals().len == 0
+    assert wins(sim.world, 1) == .Some(3)
+    assert sim.world.memberships().is_empty()
+}
+
+@tag("host_id")
+test "a retiring claimant cannot score after selection or displace the next eligible player" {
+    let .Some(sim) = Contest.new(2, 1) else { assert false; return }
+    let .Some(a) = sim.world.agent(3) else { assert false; return }
+    let .Some(b) = sim.world.agent(4) else { assert false; return }
+    let .Some(first) = a.read(sim.world) else { assert false; return }
+    let .Some(second) = b.read(sim.world) else { assert false; return }
+    let .Some(left) = first.propose(a, sim.world) else { assert false; return }
+    let .Some(right) = second.propose(b, sim.world) else { assert false; return }
+    let pending = simweft.Changes.new<State>()
+    assert resolve(sim.world, .LowestId, [right, left], mut pending)
+    assert sim.world.remove(a)
+    assert !sim.world.commit(mut pending)
+    assert wins(sim.world, 1) == .Some(0)
+    assert winner(sim.world).is_none()
+    assert resolve(sim.world, .LowestId, [left, right], mut pending)
+    assert sim.world.commit(mut pending)
+    assert winner(sim.world) == .Some(b)
+    assert wins(sim.world, 2) == .Some(1)
+}
+
+@tag("host_id")
+test "observing winners leaves decisions and team scores unchanged" {
+    let .Some(sim) = Contest.new(2, 0) else { assert false; return }
+    let .Some(other) = Contest.new(2, 0) else { assert false; return }
+    let .Some(history) = sim.observe(5, { _, w =>
+        if winner(w) is .Some(player) { player.id() } else { 0u64 }
+    }) else { assert false; return }
+    assert history.items().len == 6
+    for i in 0u64..6 {
+        let expected = if i == 0 { 0u64 } else if i % 2 == 1 { 3u64 } else { 4u64 }
+        assert history.items()[i] == expected
+    }
+    assert other.run(5)
+    assert wins(sim.world, 1) == wins(other.world, 1)
+    assert wins(sim.world, 2) == wins(other.world, 2)
+    let .Some(last) = winner(other.world) else { assert false; return }
+    assert last.id() == 3
+}

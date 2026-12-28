@@ -1,0 +1,44 @@
+namespace models
+
+priv fn equal_parties(mut w: simweft.World<Party>, power: u64) {
+    let all = w.agents()
+    for a in all.items() {
+        let _ = w.set(a, Party { power, position: 7, level: 0 })
+    }
+}
+
+@tag("host_id")
+test "join only if both parties gain and retain the first equal offer" {
+    let .Some(sim) = Alliances.new(3, 42) else { assert false; return }
+    equal_parties(mut sim.world, 80)
+    sim.world.reverse_storage()
+    assert sim.step()
+    let .Some(first) = sim.world.agent(4) else { assert false; return }
+    let members = sim.world.members_of(first, .None)
+    assert members.len() == 2 && members.items()[0].id() == 1 && members.items()[1].id() == 2
+    assert first.read(sim.world) == .Some(Party { power: 192, position: 16, level: 1 })
+    assert sim.step()
+    assert sim.world.len() == 4
+
+    let .Some(unmatched) = Alliances.new(2, 9) else { assert false; return }
+    let .Some(a) = unmatched.world.agent(1) else { assert false; return }
+    let .Some(b) = unmatched.world.agent(2) else { assert false; return }
+    assert unmatched.world.set(a, Party { power: 80, position: 0, level: 0 })
+    assert unmatched.world.set(b, Party { power: 80, position: 3, level: 0 })
+    assert unmatched.step()
+    assert unmatched.world.groups().len == 0
+}
+
+@tag("host_id")
+test "new alliances participate only from the following tick" {
+    let .Some(sim) = Alliances.new(4, 1) else { assert false; return }
+    equal_parties(mut sim.world, 6400)
+    assert sim.step()
+    assert sim.world.groups().len == 2
+    assert sim.step()
+    assert sim.world.groups().len == 3
+    let .Some(top) = sim.world.agent(7) else { assert false; return }
+    assert sim.world.at_level(top, 2, .Some("member"))?.len() == 4
+    assert sim.step()
+    assert sim.world.groups().len == 3
+}

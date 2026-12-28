@@ -1,0 +1,75 @@
+namespace simweft
+
+priv fn increment(mut count: u64, mut w: World<u64>) -> bool {
+    count += 1
+    w.time() == w.steps() * TICK
+}
+
+priv fn intervention(mut count: u64, mut w: World<u64>, code: u64) -> bool {
+    count += code
+    true
+}
+
+test "clock dispatch and read-only observations over multiple runs" {
+    let world = make_world<u64>(99, 0, 1)
+    let _ = world.schedule(15, 0, 7)
+    let .Some(cancelled) = world.every(2, 0, 99) else { assert false; return }
+    assert world.cancel(cancelled)
+    assert !world.cancel(1)
+    assert world.timeline().pending.len() == 2
+    let sim = Simulation.new(move world, 0u64, increment)
+    sim.on_signal(intervention)
+    let .Some(history) = sim.observe(2, { n, w => n + w.steps() }) else { assert false; return }
+    assert history.samples == [0, 2, 11]
+    assert sim.model == 9
+    assert sim.step()
+    assert sim.run(2)
+    assert sim.model == 12
+    assert sim.world.steps() == 5
+}
+
+priv fn reject_second(mut count: u64, mut w: World<u64>) -> bool {
+    count += 1
+    count < 2
+}
+
+priv fn reject_signal(mut count: u64, mut w: World<u64>, code: u64) -> bool { false }
+
+test "failed steps stop at the callback and never emit a partial observation" {
+    let sim = Simulation.new(make_world<u64>(7, 0, 1), 0u64, reject_second)
+    let seen = Vec.new<u64>()
+    assert !sim.run_observed(3, { count, _ => seen.push(count) })
+    assert seen == [0, 1]
+    assert sim.failure() == .Some(.StepRejected)
+    assert sim.world.time() == 20
+    assert !sim.step() && !sim.run(0)
+    assert sim.observe(1, { count, _ => count }).is_none()
+    assert sim.model == 2 && sim.world.time() == 20
+}
+
+test "missing and rejected signals stop before the next tick" {
+    let sim = Simulation.new(make_world<u64>(7, 0, 1), 0u64, increment)
+    let _ = sim.world.schedule(5, 0, 7)
+    assert !sim.step()
+    assert sim.failure() == .Some(.UnhandledSignal(7))
+    assert sim.world.time() == 5 && sim.world.steps() == 0
+    let other = Simulation.new(make_world<u64>(7, 0, 2), 0u64, increment)
+    other.on_signal(reject_signal)
+    let _ = other.world.schedule(15, 0, 9)
+    assert other.step() && other.failure().is_none()
+    assert !other.run(2) && other.failure() == .Some(.SignalRejected(9))
+    assert other.model == 1 && other.world.time() == 15
+}
+
+test "after a step, observation continues without duplicating the boundary" {
+    let sim = Simulation.new(make_world<u64>(7, 0, 1), 0u64, increment)
+    sim.on_signal(intervention)
+    let .Some(token) = sim.world.every(3, 1, 10) else { assert false; return }
+    let .Some(first) = sim.observe(1, { count, _ => count }) else { assert false; return }
+    assert first.samples == [0, 31]
+    assert sim.world.cancel(token) && !sim.world.cancel(token)
+    let .Some(next) = sim.observe(2, { count, _ => count }) else { assert false; return }
+    assert next.samples == [32, 33]
+    assert sim.world.schedule(29, 0, 10).is_none()
+    assert sim.world.every(0, 0, 10).is_none()
+}

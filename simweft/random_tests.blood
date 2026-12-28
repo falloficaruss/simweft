@@ -1,0 +1,19 @@
+namespace simweft
+
+test "P06 portable mixer and draw vectors" {
+    assert mix(0) == 16294208416658607535
+    let w = make_world<u64>(42, 2, 1)
+    let a = w.add(0)
+    let b = w.add(0)
+    w.ticks = 1
+    assert a.choose(w, 1, 8) == .Some(5)
+    assert a.choose(w, 1, 9223372036854775809) == .Some(6087001691206389276)
+    assert b.choose(w, 1, 8) == .Some(7)
+    assert a.choose(w, 1, 8) == .Some(5)
+    assert draw(2, mix(std.u64.MAX), 0, 2, 1) == 0
+}
+
+test "P06 rejection sampling retries only the addressed draw" {
+    // This bound rejects the first 6125898199489596268 before taking a result.
+    assert draw(4, mix(42), 1, 1, 9223372036854775809) == 5826225210743892911
+}

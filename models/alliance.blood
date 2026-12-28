@@ -1,0 +1,113 @@
+namespace models
+
+/// Discrete inputs chosen for exact comparison with Mesa's floating-point
+/// example. Position is measured in sixteenths. Power starts in units of
+/// 80^6, so each of at most six pairing levels can divide by 5 * 16 exactly.
+priv const POWER_UNIT: u64 = 262144000000
+
+@derive(Copy, Eq, Show)
+pub struct Party { pub power: u64, pub position: u64, pub level: u64 }
+
+@derive(Copy)
+priv struct Candidate { agent: simweft.Agent<Party>, state: Party }
+
+pub struct Alliances {
+    priv levels: Vec<Vec<Candidate>>,
+    priv best: Vec<Option<Pair>>,
+    priv order: Vec<simweft.Agent<Party>>,
+    priv accepted: Vec<Pair>,
+}
+
+pub fn Alliances.new(n: u64, seed: u64) -> Option<simweft.Simulation<Party, Alliances>> {
+    if n == 0 || n > 64 { return .None }
+    let w = simweft.World.with_capacity<Party>(seed, 2 * n)
+    for _ in 0..n {
+        let a = w.add(Party { power: 0, position: 0, level: 0 })
+        let power = (1 + a.choose(w, 3, 8)?) * POWER_UNIT
+        let position = a.choose(w, 4, 17)?
+        let _ = w.set(a, Party { power, position, level: 0 })
+    }
+    let model = Alliances {
+        levels: Vec.filled<Vec<Candidate>>(7, []),
+        best: Vec.filled<Option<Pair>>(2 * n, .None), order: [], accepted: [],
+    }
+    .Some(simweft.Simulation.new(move w, move model, alliance_step))
+}
+
+@derive(Copy)
+priv struct Pair { a: simweft.Agent<Party>, b: simweft.Agent<Party>, joint: Party }
+
+// Both shares in the two-player Shapley calculation increase exactly when
+// joint utility exceeds the sum. Only compare parties on the same level.
+priv fn Candidate.propose(a: Candidate, b: Candidate) -> Option<Pair> {
+    let x = a.state.position
+    let y = b.state.position
+    let position = 16 - (if x > y { x - y } else { y - x })
+    let sum = a.state.power + b.state.power
+    let power = sum * 6 * position / 80
+    if power <= sum { return .None }
+    let joint = Party { power, position, level: a.state.level + 1 }
+    .Some(Pair { a: a.agent, b: b.agent, joint })
+}
+
+/// Keep the position of an existing key in the selection order. Displaced
+/// partners leave the order and go to the back if selected again later.
+priv fn replace_partner(mut best: Vec<Option<Pair>>, mut order: Vec<simweft.Agent<Party>>, a: simweft.Agent<Party>, pair: Pair) {
+    if best[a.id()] is .Some(old) {
+        let partner = if a == old.a { old.b } else { old.a }
+        best[partner.id()] = .None
+        order.retain { other => other != partner }
+    } else {
+        order.push(a)
+    }
+    best[a.id()] = .Some(pair)
+}
+
+priv fn winners(rows: [Candidate], mut best: Vec<Option<Pair>>,
+    mut order: Vec<simweft.Agent<Party>>, mut accepted: Vec<Pair>) {
+    order.clear()
+    for i in 0..rows.len() {
+        for j in (i + 1)..rows.len() {
+            let .Some(pair) = rows[i].propose(rows[j]) else { continue }
+            if best[pair.a.id()] is .Some(old) {
+                if old.joint.power >= pair.joint.power { continue }
+            }
+            if best[pair.b.id()] is .Some(old) {
+                if old.joint.power >= pair.joint.power { continue }
+            }
+            replace_partner(mut best, mut order, pair.a, pair)
+            replace_partner(mut best, mut order, pair.b, pair)
+        }
+    }
+    for a in order {
+        if best[a.id()] is .Some(pair) {
+            accepted.push(pair)
+            best[pair.a.id()] = .None
+            best[pair.b.id()] = .None
+        }
+    }
+}
+
+// Snapshot all levels upfront. A new alliance first acts on the next tick.
+priv fn select_pairs(w: simweft.World<Party>, mut model: Alliances) {
+    for level in mut model.levels { level.clear() }
+    model.accepted.clear()
+    while model.best.len() < w.next_id() { model.best.push(.None) }
+    w.each { a, party =>
+        model.levels[party.level].push(Candidate { agent: a, state: party })
+    }
+    for level in model.levels {
+        if level.len() > 1 {
+            winners(level, mut model.best, mut model.order, mut model.accepted)
+        }
+    }
+}
+
+priv fn alliance_step(mut model: Alliances, mut w: simweft.World<Party>) -> bool {
+    select_pairs(w, mut model)
+    for pair in model.accepted {
+        let name = "MetaAgentLevel${pair.joint.level}_${pair.a.id()}_${pair.b.id()}"
+        let _ = w.group(name, [pair.a, pair.b], pair.joint) ?? return false
+    }
+    true
+}

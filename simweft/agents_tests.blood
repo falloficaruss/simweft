@@ -1,0 +1,127 @@
+namespace simweft
+
+@tag("host_id")
+test "World identity is distinct even for identical seeds" {
+    let w = World.new<u64>(42)
+    let other = World.new<u64>(42)
+    let a = w.add(1)
+    let b = other.add(1)
+    assert a.id() == b.id()
+    assert a != b
+    assert "${a}" == "Agent(1)" && "${a}" == "${b}"
+    assert b.read(w).is_none()
+    assert !w.set(b, 5)
+    assert !w.remove(b)
+    assert a.read(w) == .Some(1)
+}
+
+test "P01 handles survive relocation and never alias replacements" {
+    let p = make_world<u64>(42, 1, 1)
+    let a = p.add(10)
+    let b = p.add(20)
+    let c = p.add(30)
+    p.reverse_storage()
+    assert p.rows[0].id == c.id()
+    assert a.read(p) == .Some(10)
+    assert b.read(p) == .Some(20)
+    assert p.remove(b)
+    assert !p.remove(b)
+    assert b.read(p).is_none()
+    assert !p.set(b, 42)
+    assert a.read(p) == .Some(10)
+    let d = p.add(99)
+    assert d.id() > c.id()
+    assert b.read(p).is_none()
+    assert p.set(d, 7)
+    assert d.read(p) == .Some(7)
+    assert p.agent(0).is_none()
+    assert p.agent(std.u64.MAX).is_none()
+}
+
+test "P01 empty, singleton and repeated swap removals" {
+    let p = make_world<u64>(42, 0, 1)
+    p.reverse_storage()
+    for i in 1u64..=64 {
+        let a = p.add(i * 10)
+        assert a.id() == i
+    }
+    for i in 1u64..=64 {
+        let .Some(a) = p.agent(i) else { assert false; return }
+        assert a.read(p) == .Some(i * 10)
+        assert p.remove(a)
+        p.reverse_storage()
+    }
+    assert p.rows.is_empty()
+}
+
+test "agent sets filter and draw in stable order after row moves" {
+    let w = make_world<u64>(42, 1, 1)
+    let a = w.add(2)
+    let b = w.add(3)
+    let c = w.add(4)
+    w.reverse_storage()
+    let evens = w.agents().filter { h => (h.read(w) ?? 0) % 2 == 0 }
+    assert evens.len() == 2
+    assert evens.first() == .Some(a)
+    assert evens.items()[1] == c
+    let choice = evens.pick(w, b, 1)
+    w.reverse_storage()
+    assert choice == evens.pick(w, b, 1)
+    assert w.remove(a)
+    assert evens.pick(w, b, 1) == .Some(c)
+    assert a.choose(w, 1, 9).is_none()
+    assert b.choose(w, 1, 0).is_none()
+    assert w.remove(c)
+    assert evens.pick(w, b, 1).is_none()
+}
+
+test "sparse iteration and proposals retain ascending live IDs across regrowth" {
+    let w = make_world<u64>(42, 0, 1)
+    for id in 1u64..=200 { let _ = w.add(id) }
+    for id in 1u64..=200 {
+        if id == 64 || id == 127 || id == 128 || id == 193 { continue }
+        let .Some(a) = w.agent(id) else { assert false; return }
+        assert w.remove(a)
+    }
+    assert w.indexed
+    w.reverse_storage()
+    let new = w.add(201)
+    let ids = Vec.new<u64>()
+    w.each { a, value =>
+        assert a.id() == value
+        ids.push(value)
+    }
+    assert ids == [64, 127, 128, 193, 201]
+    let phase = Phase.new<u64, u64>()
+    assert w.phase(mut phase, { state, _, _ => .Some(state) }, { _, _, _ => true })
+    assert phase.proposals().to_vec() == ids
+    assert w.remove(new)
+    for id in 202u64..=300 { let _ = w.add(id) }
+    assert !w.indexed
+    assert w.agents().len() == 103 && !w.live(new)
+    assert w.agents().items()[4].id() == 202
+}
+
+test "repeated replacement grows sparse ID storage across bitmap words" {
+    let w = make_world<u64>(7, 0, 1)
+    for id in 1u64..=128 { let _ = w.add(id) }
+    for id in 1u64..=120 {
+        let .Some(a) = w.agent(id) else { assert false; return }
+        assert w.remove(a)
+    }
+    assert w.indexed
+    for id in 129u64..=400 {
+        let .Some(old) = w.agent(id - 8) else { assert false; return }
+        assert w.remove(old)
+        let a = w.add(id)
+        assert !w.live(old) && a.id() == id
+        let handles = w.agents()
+        assert handles.len() == 8
+        for i in 0u64..8 { assert handles.items()[i].id() == id - 7 + i }
+    }
+    let rest = w.agents()
+    for a in rest.items() { assert w.remove(a) }
+    assert w.agents().is_empty()
+    let last = w.add(401)
+    assert w.agents().first() == .Some(last)
+}

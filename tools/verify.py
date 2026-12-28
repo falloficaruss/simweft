@@ -1,4 +1,4 @@
-"""Compare real native, WASM and (optionally) Mesa simulation trajectories."""
+"""Compare native and WASM trajectories with fixed, analytic and Mesa controls."""
 
 import argparse
 import hashlib
@@ -11,15 +11,19 @@ from pathlib import Path
 
 from native import Native
 
-MODELS = ("wealth", "limited", "alliance", "intervention")
+MODELS = ("wealth", "limited", "alliance", "intervention", "claims")
 MAX_SEED = (1 << 64) - 1
+
+
+def maximum_count(model):
+    return 64 if MODELS[model] == "alliance" else 256
 
 
 def cases(model):
     for seed in (0, 1, 42, 20261228, MAX_SEED):
         yield (model, seed, 32, 16)
     yield (model, 12345, 1, 2)
-    yield (model, 91, 64 if model == 2 else 256, 64)
+    yield (model, 91, maximum_count(model), 64)
     yield (model, 7, 3, 0)
     # Small and uneven populations exercise odd pairing, partially occupied
     # cells and seeds that would lose precision through a JS Number.
@@ -86,13 +90,43 @@ def compare(reference, candidate, label):
     same(len(reference), len(candidate), f"{label} frame count")
 
 
+def check_claims(frame, count, step, tag):
+    """Closed-form control for the three-cell contest, independent of Blood."""
+    # The first player on each team always beats later teammates. After
+    # step one, the two teams alternate wins if both have members.
+    east = step // 2 if count > 1 else 0
+    winner = None if step == 0 else (4 if count > 1 and step % 2 == 0 else 3)
+    expected = [
+        {"id": 1, "cell": None, "team": None, "name": "West", "wins": step - east},
+        {"id": 2, "cell": None, "team": None, "name": "East", "wins": east},
+    ]
+    players = list(range(3, count + 3))
+    for player in players:
+        side = (player - 3) % 2
+        expected.append(
+            {
+                "id": player,
+                "cell": 1 if player == winner else 2 * side,
+                "team": 1 + side,
+                "name": None,
+                "wins": None,
+            }
+        )
+    same("lowest_id" if step < 2 else "fewest_wins", frame["rule"], tag + " rule")
+    same(players if step else [], frame["proposals"], tag + " proposals")
+    same(winner, frame["accepted"], tag + " winner")
+    same(expected, frame["agents"], tag + " agents")
+
+
 def validate(frames, case):
     model, seed, count, steps = case
+    name = MODELS[model]
+    scheduled = name in ("intervention", "claims")
     same(steps + 1, len(frames), "frame count")
     for i, frame in enumerate(frames):
-        tag = f"step {i}"
+        tag = f"{name} seed={seed} n={count} step {i}"
         same(seed, frame["seed"], tag + " seed")
-        serial = i + 1 + int(model == 3)
+        serial = i + 1 + int(scheduled)
         tick = {
             "time": 10 * (i + 1),
             "priority": 0,
@@ -102,7 +136,7 @@ def validate(frames, case):
             "kind": "Tick",
         }
         pending = [tick]
-        if model == 3 and i < 2:
+        if scheduled and i < 2:
             pending.append(
                 {
                     "time": 15,
@@ -122,8 +156,10 @@ def validate(frames, case):
         agents = frame["agents"]
         same(list(range(1, len(agents) + 1)), [a["id"] for a in agents], tag + " IDs")
         same(len(agents) + 1, frame["next_id"], tag + " next_id")
-        if model != 2:
-            limited = model == 1 or (model == 3 and i >= 2)
+        if name == "claims":
+            check_claims(frame, count, i, tag)
+        elif name != "alliance":
+            limited = name == "limited" or (name == "intervention" and i >= 2)
             same("one" if limited else "all", frame["rule"], tag + " policy")
             same(count, len(agents), tag + " population")
             same(count, sum(a["coins"] for a in agents), tag + " total wealth")
@@ -160,8 +196,8 @@ def validate(frames, case):
                 same(a["level"] + 1, group["level"], tag + " level")
                 same(a["level"], b["level"], tag + " common level")
                 same(pos, group["position"], tag + " position")
-                name = f"MetaAgentLevel{group['level']}_{a['id']}_{b['id']}"
-                same(name, group["name"], tag + " group name")
+                group_name = f"MetaAgentLevel{group['level']}_{a['id']}_{b['id']}"
+                same(group_name, group["name"], tag + " group name")
                 if group["power"] <= a["power"] + b["power"]:
                     raise AssertionError(f"{tag} unprofitable alliance {group['id']}")
                 same(
@@ -208,19 +244,23 @@ def verify(mesa=False, runner=wasm):
                         f"{label} {variant}",
                     )
                     raise AssertionError(f"{label} {variant} differs in byte encoding")
-            if mesa:
+            if mesa and name != "claims":
                 control = list(mesa_reference.frames(*case))
-                keys = ("agents", "edges") if model == 2 else ("agents", "rule")
+                keys = ("agents", "edges") if name == "alliance" else ("agents", "rule")
                 observations = [{k: frame[k] for k in keys} for frame in frames]
                 compare(control, observations, f"{label} Mesa vs Blood")
-            if model == 0 and case[1] == 42:
+            if name == "wealth" and case[1] == 42:
                 self_test(frames)
             frame_count += len(frames)
             digest.update(raw)
         summary[name] = {"frames": frame_count, "sha256": digest.hexdigest()}
-        print(f"{name:10} {frame_count} frames   {digest.hexdigest()}")
-    expected = Path("tests/trajectories.json")
-    same(json.loads(expected.read_text()), summary, "trajectory fingerprints")
+        control = "Mesa" if mesa else "invariants"
+        if name == "claims":
+            control = "closed form"
+        print(f"{name:12} {frame_count} frames   {control:11}   {digest.hexdigest()}")
+    expected = json.loads(Path("tests/trajectories.json").read_text())
+    expected["claims"] = json.loads(Path("tests/claims.json").read_text())
+    same(expected, summary, "trajectory fingerprints")
     Path(".work/trajectories.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
@@ -276,7 +316,7 @@ def main():
         print("Trajectories match")
     elif args.command == "run":
         model = MODELS.index(args.model)
-        limit = 64 if model == 2 else 256
+        limit = maximum_count(model)
         if (
             not 0 <= args.seed <= MAX_SEED
             or not 1 <= args.count <= limit

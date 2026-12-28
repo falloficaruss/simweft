@@ -1,0 +1,105 @@
+namespace simweft
+
+test "bounded grid corners and wrapping Moore offsets" {
+    assert Grid.new(0, 1, .Bounded, .None).is_none()
+    assert Grid.new(2, std.u64.MAX, .Torus, .None).is_none()
+    assert Grid.new(std.u64.MAX, 1, .Bounded, .None).is_none()
+    let .Some(g) = Grid.new(4, 3, .Bounded, .None) else { assert false; return }
+    assert g.cell(3, 2) == .Some(11)
+    assert g.coordinates(11) == .Some((3u64, 2u64))
+    assert g.coordinates(12).is_none()
+    assert g.cell(4, 0).is_none()
+    assert g.moore(12).is_empty()
+    assert g.moore(0) == [1, 4, 5]
+    assert g.moore(5) == [0, 1, 2, 4, 6, 8, 9, 10]
+    let .Some(t) = Grid.new(4, 3, .Torus, .None) else { assert false; return }
+    assert t.moore(0) == [11, 8, 9, 3, 1, 7, 4, 5]
+    let .Some(tiny) = Grid.new(2, 2, .Torus, .None) else { assert false; return }
+    assert tiny.moore(0) == [3, 2, 1]
+    let .Some(point) = Grid.new(1, 1, .Torus, .None) else { assert false; return }
+    assert point.moore(0).is_empty()
+}
+
+test "grid rejects blocked destinations and stale handles without displacing occupants" {
+    let w = make_world<u64>(7, 1, 1)
+    let a = w.add(4)
+    assert !w.place(a, 0)
+    let .Some(g) = Grid.new(3, 1, .Bounded, .Some(1)) else { assert false; return }
+    assert w.install_grid(move g)
+    let b = w.add(9)
+    assert w.place(a, 0) && w.place(b, 1)
+    assert w.place(a, 0)
+    assert !w.place(a, 1) && !w.place(a, 3)
+    assert !w.set_capacity(1, .Some(0))
+    assert a.position(w) == .Some(0)
+    assert a.choose_neighbour(w, 0) == .Some(1)
+    assert w.occupants(0).handles == [a]
+    assert w.occupants(1).handles == [b]
+    assert w.remove(b)
+    assert w.occupants(1).is_empty()
+    assert w.first_occupant(1).is_none()
+    assert b.position(w).is_none()
+    assert !w.place(b, 2)
+    assert w.place(a, 1)
+    assert w.occupants(0).is_empty()
+    assert w.unplace(a)
+    assert !w.unplace(a)
+    assert w.occupants(1).is_empty()
+    assert w.set_capacity(1, .Some(0))
+    assert !w.place(a, 1)
+}
+
+test "cellmates are distinct and independent of row and insertion order" {
+    let w = make_world<u64>(42, 1, 1)
+    let .Some(g) = Grid.new(1, 1, .Torus, .None) else { assert false; return }
+    assert w.install_grid(move g)
+    let a = w.add(5)
+    let b = w.add(6)
+    let c = w.add(7)
+    assert w.place(c, 0)
+    assert c.cellmate(w, 1).is_none()
+    assert w.place(a, 0)
+    assert w.place(b, 0)
+    w.reverse_storage()
+    assert w.occupants(0).handles == [a, b, c]
+    assert w.first_occupant(0) == w.occupants(0).first()
+    assert w.first_occupant(1).is_none()
+    for p in 0u64..16 {
+        assert b.choose_neighbour(w, p).is_none()
+        let .Some(peer) = b.cellmate(w, p) else { assert false; return }
+        assert peer == a || peer == c
+    }
+}
+
+priv fn compare_neighbours(width: u64, height: u64, boundary: Boundary) {
+    let left = make_world<u64>(42, 1, 1)
+    let right = make_world<u64>(42, 1, 2)
+    let .Some(plain) = Grid.new(width, height, boundary, .None) else { assert false; return }
+    let .Some(cached) = Grid.new(width, height, boundary, .None) else { assert false; return }
+    cached.cache_neighbours()
+    cached.cache_neighbours()
+    assert left.install_grid(move plain) && right.install_grid(move cached)
+    let a = left.add(0)
+    let b = right.add(0)
+    for cell in 0..(width * height) {
+        assert left.place(a, cell) && right.place(b, cell)
+        let neighbours = left.moore(cell)
+        assert neighbours == right.moore(cell)
+        for purpose in 0u64..16 {
+            let choice = a.choose_neighbour(left, purpose)
+            assert choice == b.choose_neighbour(right, purpose)
+            if a.choose(left, purpose, neighbours.len()) is .Some(i) {
+                assert choice == .Some(neighbours[i])
+            } else {
+                assert choice.is_none()
+            }
+        }
+    }
+}
+
+test "cached Moore draws agree at boundaries, on thin tori and on ordinary tori" {
+    compare_neighbours(3, 4, .Bounded)
+    compare_neighbours(1, 1, .Torus)
+    compare_neighbours(2, 3, .Torus)
+    compare_neighbours(4, 3, .Torus)
+}
