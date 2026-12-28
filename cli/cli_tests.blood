@@ -42,7 +42,7 @@ test "the selected registry version supplies the default parameters" {
 
 test "the final valid replication ID does not overflow its range" {
     let s = Selection { start: .Some("18446744073709551614"), limit: .Some("1"),
-        replication: .None, output: .None }
+        replication: .None, output: .None, samples: .None }
     let ids = selection(s, std.u64.MAX)?
     assert ids.start == std.u64.MAX - 1 && ids.end == std.u64.MAX
     s.limit = .Some("2")
@@ -89,7 +89,7 @@ priv fn sample_registry() -> Vec<Model> {
         default_parameters: .Some(std.json.Value.parse("{\"initial\":3,\"capacity\":32}") ?? .Null) }]
 }
 
-priv fn validation_reply(job: Job, id: u64) -> Result<str, Problem> {
+priv fn validation_reply(job: Job, id: u64, _sample: str -> bool) -> Result<str, Problem> {
     assert id == std.u64.MAX
     if job.params == "{\"capacity\":2,\"initial\":4}" { return .Ok("{\"invalid\":\"too full\"}") }
     .Ok("{\"parameters\":${job.params}}")
@@ -121,4 +121,32 @@ test "sweep validation finds a bad later case even for a valid selection" {
     let result = try validate_cases(plan, catalog, .Some("capacity=2,initial=0"), validation_reply)
     let .Err(problem) = result else { assert false; return }
     assert problem.code == 2 && problem.message.contains("capacity=2,initial=4")
+}
+
+test "sample frames must arrive at the requested steps even when a backend ignores the schedule" {
+    let args: Vec<str> = ["experiment", "run", "--model", "queue", "--at", "7,4", "--include-initial",
+        "--samples", "series.jsonl"]
+    let .Experiment(.Run(input, _)) = cli.parse<Command>(args)? else { assert false; return }
+    let catalog = sample_registry()
+    let spec = with_schedule(direct(input.options, catalog)?, input.options)?
+    let job = prepare(spec, catalog)?
+    let .Some(plan) = job.sampling else { assert false; return }
+    assert plan.per_run == 3 && plan.total == 30
+    let sample = parse_json("{\"step\":4,\"time\":40,\"result\":{}}")?
+    check_sample(job, sample, 1)?
+    let early = try check_sample(job, sample, 0)
+    let late = try check_sample(job, sample, 2)
+    assert early is .Err(_) && late is .Err(_)
+    let terminal = parse_json("{\"completed_steps\":16}")?
+    check_series(job, terminal, 3)?
+    let missing = try check_series(job, terminal, 0)
+    assert missing is .Err(_)
+    let rejected = parse_json("{\"completed_steps\":3,\"error\":{\"code\":\"step_rejected\"}}")?
+    check_series(job, rejected, 1)?
+    let partial = try check_series(job, rejected, 2)
+    assert partial is .Err(_)
+    let uninitialized = parse_json("{\"completed_steps\":0,\"error\":{\"code\":\"initialization\"}}")?
+    check_series(job, uninitialized, 0)?
+    let extra = try check_series(job, uninitialized, 1)
+    assert extra is .Err(_)
 }

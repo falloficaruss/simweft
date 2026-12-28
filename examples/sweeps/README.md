@@ -77,6 +77,28 @@ The second and third commands give the same observation. The sweep also includes
 
 All three runs use seed `9140336935745592861`. To compare the full study, match each policy to wealth by `replication_id`, check that seeds agree, and subtract the two `result.zero_wealth_count` values for each successful pair. Report missing or failed pairs separately. A single pair illustrates the calculation and cannot establish a general policy effect.
 
+## Follow each case over time
+
+A single observation schedule applies to all cases. To sample the [three populations](wealth-series.json) every ten steps, save the study and check how much it will write.
+
+```sh
+./lab sweep create --model wealth --vary count=16,32,64 --steps 1000 --every 10 --output .work/study.json
+./lab sweep validate .work/study.json
+./lab sweep run .work/study.json --samples .work/series.jsonl --output .work/outcomes.jsonl
+./lab sweep run .work/study.json --case count=32 --replication 7 --samples .work/replay.jsonl
+```
+
+Validation predicts 100 samples per replication and 3,000 in total. The replay writes 100 records for one population and seed. For comparisons across policies, match rows on `replication_id` and `step`, then compare each `case_id`. Use the final records to check for failures before interpreting a missing observation.
+
+For a few steps around a rule change, use `--at` with an existing study.
+
+```sh
+./lab sweep run examples/sweeps/policies.json --replication 17 \
+  --at 1,2,16 --include-initial --samples .work/policy-series.jsonl
+```
+
+This writes 12 observations and prints the three final results. Creating a grid from an experiment preserves its schedule. Pairing experiment files requires matching schedules as well as matching roots, steps and replication counts. See the [observation rules](../experiments/README.md#record-a-time-series).
+
 ## File and output contract
 
 - The [schema](schema.json) describes both file forms. A grid supplies every model field as a nonempty array, including one-element arrays for fixed fields. An explicit `cases` array contains complete configurations and unique, nonblank `case_id` strings. Each line from `list` is valid as one entry in that array.

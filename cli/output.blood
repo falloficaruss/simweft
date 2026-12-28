@@ -1,0 +1,80 @@
+namespace simweft_cli
+
+priv fn write_output(dest: Option<std.os.Fd>, data: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    if dest is .Some(fd) {
+        std.sys.Fs.write_all(fd, data) ?? fail runtime("failed to write experiment output")
+    } else {
+        emit(data)?
+    }
+}
+
+// Check the open destination, including redirected stdout, before truncation.
+// Either path may be a symlink. Non-regular outputs may be pipes or devices.
+priv fn open_output(inputs: Vec<str>, output: Option<str>) -> Option<std.os.Fd>
+    needs { std.sys.Fs } fails { Problem } {
+    let dest: Option<std.os.Fd> = if output is .Some(path) && path != "-" {
+        .Some(std.sys.Fs.open(path, .Append) ?? fail runtime("cannot open $path for writing"))
+    } else { .None }
+    errdefer discard_output(move dest)
+    if inputs.is_empty() { return move dest }
+    let dst = destination(dest)?
+    for file in inputs {
+        let src = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) ?? fail runtime("cannot inspect $file")
+        if same_file(src, dst) { fail invalid("output would overwrite the experiment file") }
+    }
+    move dest
+}
+
+priv fn same_file(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.dev == b.dev && a.inode == b.inode && a.inode_hi == b.inode_hi
+}
+
+priv fn close_output(move output: Option<std.os.Fd>) needs { std.sys.Fs } fails { Problem } {
+    if move output is .Some(fd) {
+        std.sys.Fs.close(move fd) ?? fail runtime("failed to close experiment output")
+    }
+}
+
+priv linear struct Outputs { results: Option<std.os.Fd>, samples: Option<std.os.Fd> }
+
+priv fn discard_output(move output: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if move output is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+priv fn close_outputs(move dest: Outputs) needs { std.sys.Fs } fails { Problem } {
+    let Outputs { samples, results } = move dest
+    defer close_output(move samples)?
+    close_output(move results)?
+}
+
+priv fn reset_output(output: Option<std.os.Fd>) needs { std.sys.Fs } fails { Problem } {
+    if output is .Some(fd) {
+        let dst = std.sys.Fs.stat_fd(fd) ?? fail runtime("cannot inspect output")
+        if dst.kind == .File {
+            std.sys.Fs.truncate(fd, 0) ?? fail runtime("cannot replace output")
+        }
+    }
+}
+
+priv fn destination(output: Option<std.os.Fd>) -> std.sys.Stat needs { std.sys.Fs } fails { Problem } {
+    if output is .Some(fd) { return std.sys.Fs.stat_fd(fd) ?? fail runtime("cannot inspect output") }
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/fd/1")) ?? fail runtime("cannot inspect stdout")
+}
+
+// Both files must open and differ from one another and every input before
+// either is truncated. Comparing open file identities also covers hard links.
+priv fn open_outputs(inputs: Vec<str>, options: Selection, scheduled: bool) -> Outputs
+    needs { std.sys.Fs } fails { Problem } {
+    if scheduled && options.samples.is_none() { fail invalid("provide --samples PATH for scheduled observations") }
+    if !scheduled && options.samples.is_some() { fail invalid("provide --every, --at or a saved observation schedule") }
+    let results = open_output(inputs, options.output)?
+    errdefer discard_output(move results)
+    let samples: Option<std.os.Fd> = if scheduled { open_output(inputs, options.samples)? } else { .None }
+    errdefer discard_output(move samples)
+    if scheduled && same_file(destination(results)?, destination(samples)?) {
+        fail invalid("--samples and --output must use different destinations")
+    }
+    reset_output(results)?
+    reset_output(samples)?
+    Outputs { results: move results, samples: move samples }
+}

@@ -1,0 +1,43 @@
+namespace measure
+
+// Two players keep the world size fixed and have a closed-form score at
+// every step. The driver checks the weighted sum and actual CLI records.
+priv fn scoreboard(model: claims.Contest, w: simweft.World<claims.State>) -> u64 {
+    let result = claims.winner(w).map { move winner => winner.id() } ?? 0
+    w.each { a, state =>
+        if state is .Team(wins) { result += a.id() * wins }
+    }
+    result
+}
+
+priv fn observations(steps: u64, every: u64) -> Option<u64> {
+    let e = simweft.Experiment.new(2u64, 42, 1, steps)?
+    let sum: u64 = 0
+    let seen: u64 = 0
+    let row = if every == 0 {
+        e.run_one(0, claims.Contest.new, scoreboard)?
+    } else {
+        let schedule = simweft.ObservationSchedule.every(every, false)?
+        e.run_one_observed(0, schedule, claims.Contest.new, scoreboard, { _, item =>
+            sum += item.step * item.result + item.time
+            seen += 1
+            true
+        })?
+    }
+    if every > 0 && seen != steps / every { return .None }
+    let .Ok(last) = row.outcome else { return .None }
+    .Some(sum + last)
+}
+
+priv fn measure_observations(args: Vec<str>) -> Option<Sample> {
+    let steps = std.num.parse_u64(args[1]) ?? return .None
+    let every = std.num.parse_u64(args[2]) ?? return .None
+    if steps == 0 || steps > 100000 { return .None }
+    let start = mark()
+    let _ = observations(100, every)?
+    let ready = mark()
+    let total = observations(steps, every)?
+    let check = total.black_box()
+    let done = mark()
+    .Some(sample(start, ready, done, done, check))
+}

@@ -1,6 +1,6 @@
 # Simweft for Linux x86-64
 
-This archive contains the Simweft command-line executable, optional WebAssembly support, six experiments and two example sweeps. The default executable targets Linux x86-64-v3 and glibc 2.34 or newer. It works on its own without Python, Node.js or a compiler.
+This archive contains the Simweft command-line executable, optional WebAssembly support, seven experiments and three example sweeps. The default executable targets Linux x86-64-v3 and glibc 2.34 or newer. It works on its own without Python, Node.js or a compiler.
 
 ## First run
 
@@ -59,6 +59,21 @@ The saved sweep has three sizes and 20 replications per size. The last command r
 
 The named policies use the same seed at ID 17 and produce 8, 7 and 8 empty wallets. The last command compares the larger 256-agent experiments. Use `case_id` and `replication_id` to identify a row. The bundled `examples/sweeps/queue.json` demonstrates failure handling, with 17 capacity failures among 900 records and exit status 1.
 
+## Record a time series
+
+Sample a study at a fixed interval or at specific steps. Supply a separate destination for the samples. The final results stay the same.
+
+```sh
+./bin/simweft experiment run pilot.json --every 2 --samples pilot-series.jsonl --output pilot-final.jsonl
+./bin/simweft experiment run examples/experiments/claims-series.json --samples winners.jsonl
+./bin/simweft sweep validate examples/sweeps/wealth-series.json
+./bin/simweft sweep run examples/sweeps/wealth-series.json --samples observations.jsonl --output final.jsonl
+```
+
+The pilot produces 80 samples and 20 final records. The claims file selects steps 0, 1, 2 and 4, equivalent to `--at 1,2,4 --include-initial`. The wealth sweep produces 3,000 samples and 30 final records. For a sweep, join the files on `case_id` and `replication_id`. Samples include the completed `step`, the clock `time` and the model's `result`. A failed run keeps earlier samples. Check its final record for the reason.
+
+Use `experiment validate` or `sweep create` with a schedule to save it. Select the output paths when running the file. Each sample must fit in 1 MiB. Writes are synchronous so memory use stays independent of the amount of history already exported.
+
 ## Optional WebAssembly backend
 
 Install Node.js 18 or newer and keep `libexec/simweft` alongside `bin`. The complete directory can move. Input and output paths are relative to your current working directory.
@@ -69,6 +84,7 @@ Install Node.js 18 or newer and keep `libexec/simweft` alongside `bin`. The comp
 ./bin/simweft compare native.jsonl wasm.jsonl
 ./bin/simweft experiment run pilot.json --backend wasm --replication 17
 ./bin/simweft sweep run sizes.json --backend wasm --replication 17
+./bin/simweft experiment run examples/experiments/claims-series.json --backend wasm --samples wasm-winners.jsonl
 ```
 
-`compare` checks full snapshot traces. A mismatch reports the first differing step and field. Experiment JSON Lines contain final observations only.
+`compare` checks full snapshot traces. A mismatch reports the first differing step and field. Use `--samples` to export intermediate observations alongside the experiment's final records.

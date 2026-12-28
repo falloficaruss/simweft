@@ -1,0 +1,99 @@
+namespace simweft_cli
+
+priv struct Sampling {
+    schedule: simweft.ObservationSchedule,
+    json: str,
+    per_run: u64,
+    total: u64,
+}
+
+// Store the scientific schedule with the definition. Destinations belong
+// only to the run command. Old definitions can be sampled without editing.
+priv fn with_schedule(move source: std.json.Value, s: Direct) -> std.json.Value fails { Problem } {
+    if s.every.is_none() && s.at.is_none() {
+        if s.include_initial { fail invalid("use --include-initial with --every or --at") }
+        return move source
+    }
+    if !source.is_object() { fail invalid("expected a JSON study object") }
+    if source.get_view("observations").is_some() {
+        fail invalid("the file already defines observations, omit --every and --at")
+    }
+    let spec = std.json.object()
+    fields(mut spec, source)
+    let plan = std.json.object()
+    if s.every is .Some(n) {
+        let interval = decimal(n, "every")?
+        if interval == 0 { fail invalid("--every must be positive") }
+        plan.push("every", std.json.Value.from_u64(interval))
+    } else if s.at is .Some(list) {
+        let points = std.buf.new<std.json.Value>()
+        for part in list.split(",") {
+            points.push(std.json.Value.from_u64(decimal(part.trim(), "at")?))
+        }
+        plan.push("at", .List { items: move points })
+    }
+    if s.include_initial { plan.push("include_initial", .Bool { value: true }) }
+    spec.push("observations", plan.finish())
+    spec.finish()
+}
+
+priv fn sampling(v: std.json.Value, runs: u64) -> Option<Sampling> fails { Problem } {
+    let .Some(raw) = v.get_view("observations") else { return .None }
+    let steps = integer_field(v, "steps")?
+    let schedule = runner.schedule(raw, steps) ?? fail invalid(
+        "observations require a positive every or a nonempty list of unique steps in 0..$steps under at, with optional boolean include_initial")
+    let n = schedule.count(steps) ?? fail invalid("invalid observation schedule")
+    let total = n.checked_mul(runs) ?? fail invalid("total sample count exceeds u64")
+    .Some(Sampling { schedule: move schedule, json: canonical(raw), per_run: n, total })
+}
+
+priv fn study_fields(v: std.json.Value) -> u64 {
+    if v.get_view("observations").is_some() { return v.len() - 1 }
+    v.len()
+}
+
+priv fn copy_schedule(mut dst: std.json.ObjectBuilder, src: std.json.Value) {
+    if src.get_view("observations") is .Some(settings) { dst.push("observations", settings) }
+}
+
+// Output describes the simulated case. Keep schedules out of both result
+// streams, especially when a long list of explicit steps has been supplied.
+priv fn metadata(v: std.json.Value) -> std.json.Value {
+    let result = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != "observations" { result.push(keys.get(i), values.get(i)) }
+        }
+    }
+    result.finish()
+}
+
+// An outdated companion may ignore the schedule and send only a terminal
+// record. Verify the ordered prefix before accepting a successful response.
+priv fn check_sample(job: Job, row: std.json.Value, index: u64) fails { Problem } {
+    let .Some(config) = job.sampling else { fail runtime("unexpected observation") }
+    let step = config.schedule.step_at(index) ?? fail runtime("too many observations")
+    let actual = row.get_view("step") ?? fail runtime("missing sample step")
+    let time = row.get_view("time") ?? fail runtime("missing sample time")
+    if step > job.steps || actual.as_u64() != .Some(step) || time.as_u64() != .Some(step * simweft.TICK)
+        || row.get_view("result").is_none() {
+        fail runtime("invalid observation, expected step $step")
+    }
+}
+
+priv fn check_series(job: Job, row: std.json.Value, delivered: u64) fails { Problem } {
+    let .Some(config) = job.sampling else { return }
+    if row.get_view("error") is .Some(error) && error.get_view("code") is .Some(code)
+        && code.as_str() == .Some("initialization") {
+        if delivered != 0 { fail runtime("observations before initialization") }
+        return
+    }
+    let value = row.get_view("completed_steps") ?? fail runtime("missing completed steps")
+    let end = value.as_u64() ?? fail runtime("invalid completed steps")
+    if delivered > 0 && config.schedule.step_at(delivered - 1) is .Some(last) && last > end {
+        fail runtime("received observations after the last completed step")
+    }
+    if config.schedule.step_at(delivered) is .Some(next) && next <= end {
+        fail runtime("missing observation at step $next — check the installed runner")
+    }
+}

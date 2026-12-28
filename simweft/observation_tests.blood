@@ -1,0 +1,131 @@
+namespace simweft
+
+test "observation schedules reject invalid steps and count exact sampling boundaries" {
+    assert ObservationSchedule.every(0, true).is_none()
+    assert ObservationSchedule.at([], true).is_none()
+    assert ObservationSchedule.at([3, 1, 3], false).is_none()
+    assert ObservationSchedule.at([std.u64.MAX], false).is_none()
+    let .Some(a) = ObservationSchedule.at([9, 0, 5], true) else { assert false; return }
+    let .Some(b) = ObservationSchedule.at([5, 9], true) else { assert false; return }
+    assert a == b && a.count(8).is_none() && a.count(9) == .Some(3)
+    assert a.includes(0) && !a.includes(4) && a.includes(5)
+    assert a.step_at(0) == .Some(0) && a.step_at(2) == .Some(9) && a.step_at(3).is_none()
+    let .Some(c) = ObservationSchedule.every(3, false) else { assert false; return }
+    assert c.count(0) == .Some(0) && c.count(8) == .Some(2)
+    assert c.count(9) == .Some(3) && c.count(std.u64.MAX).is_none()
+    assert c.step_at(0) == .Some(3) && c.step_at(std.u64.MAX).is_none()
+    let .Some(d) = ObservationSchedule.every(1, true) else { assert false; return }
+    assert d.count(std.u64.MAX / TICK) == .Some(std.u64.MAX / TICK + 1)
+    assert d.step_at(std.u64.MAX / TICK) == .Some(std.u64.MAX / TICK)
+    assert d.step_at(std.u64.MAX / TICK + 1).is_none()
+}
+
+test "scheduled observations use the live clock across interventions and split runs" {
+    let .Some(sim) = trial(0, 7) else { assert false; return }
+    let _ = sim.world.schedule(15, 0, 7)
+    sim.on_signal(intervention)
+    let .Some(plan) = ObservationSchedule.at([1, 2, 4], true) else { assert false; return }
+    let samples = BoundedObserver.new<u64>(4)
+    assert sim.run_scheduled(2, plan, final_count, { row => samples.push(row) })
+    assert sim.run_scheduled(3, plan, final_count, { row => samples.push(row) })
+    let rows = samples.items()
+    assert rows.len() == 4 && !samples.overflowed() && sim.model == 12
+    assert rows[0].step == 0 && rows[0].time == 0 && rows[0].result == 0
+    assert rows[1].step == 1 && rows[1].time == 10 && rows[1].result == 1
+    assert rows[2].step == 2 && rows[2].time == 20 && rows[2].result == 9
+    assert rows[3].step == 4 && rows[3].time == 40 && rows[3].result == 11
+}
+
+test "bounded observations stop immediately at overflow and never overwrite earlier samples" {
+    let .Some(sim) = trial(5, 77) else { assert false; return }
+    let .Some(plan) = ObservationSchedule.every(2, false) else { assert false; return }
+    let saved = BoundedObserver.new<Vec<u64>>(2)
+    assert !sim.run_scheduled(100, plan, tagged_result, { row => saved.push(row) })
+    assert saved.items().len() == 2 && saved.overflowed()
+    assert saved.items()[0].result == [7, 77] && saved.items()[1].result == [9, 77]
+    assert sim.world.steps() == 6 && sim.failure().is_none()
+    let empty = BoundedObserver.new<u64>(0)
+    assert !sim.run_scheduled(2, plan, final_count, { row => empty.push(row) })
+    assert empty.overflowed() && empty.items().len() == 0
+    assert sim.world.steps() == 8 && sim.step()
+}
+
+test "scheduled replications preserve final results and never sample rejected steps" {
+    let .Some(e) = Experiment.new(0u64, 7, 8, 3) else { assert false; return }
+    let .Some(plan) = ObservationSchedule.every(1, true) else { assert false; return }
+    let expected = e.run(unreliable, final_count)
+    let seen: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let next: u64 = 0
+    assert e.stream_observed(plan, unreliable, final_count, { rep, row =>
+        assert rep == expected[rep.id].replication
+        let step = seen[rep.id]
+        assert row.step == step && row.result == step && row.time == step * TICK
+        seen[rep.id] += 1
+        true
+    }, { row =>
+        assert row.replication.id == next
+        assert row.completed_steps == expected[next].completed_steps
+        assert row.outcome == expected[next].outcome
+        next += 1
+    })
+    assert next == 8 && seen == [0, 2, 2, 0, 2, 0, 0, 4]
+    let .Some(bad) = ObservationSchedule.at([4], false) else { assert false; return }
+    assert !e.stream_observed(bad, trial, final_count, { _, _ => assert false; false }, { _ => assert false })
+    assert !e.stream_observed(plan, trial, final_count, { _, _ => false }, { _ => assert false })
+}
+
+test "scheduled observations handle owned projections and zero step experiments" {
+    let .Some(plan) = ObservationSchedule.at([0], false) else { assert false; return }
+    let .Some(e) = Experiment.new(9u64, 42, 2, 0) else { assert false; return }
+    let samples = BoundedObserver.new<Vec<u64>>(1)
+    let .Some(row) = e.run_one_observed(1, plan, trial, tagged_result, { rep, sample =>
+        assert rep.id == 1 && sample.step == 0
+        samples.push(sample)
+    }) else { assert false; return }
+    let .Ok(value) = row.outcome else { assert false; return }
+    assert samples.items().len() == 1 && samples.items()[0].result == value
+    assert value == [9, replication_seed(42, 1)]
+}
+
+test "scheduled sweeps pair and replay selected samples without forcing a final sample" {
+    let .Some(plan) = ObservationSchedule.every(2, false) else { assert false; return }
+    let .Some(s) = Sweep.grid(axes(), combine, 42, 4, 3) else { assert false; return }
+    let samples: u64 = 0
+    let results: u64 = 0
+    assert s.stream_range_observed(1, 2, plan, trial, final_count, { key, rep, row =>
+        let .Some(c) = s.case_at(samples / 2) else { assert false; return false }
+        assert c.case_id == key && row.result == c.config + 2 && row.step == 2
+        assert rep.id == samples % 2 + 1 && rep.seed == replication_seed(42, rep.id)
+        samples += 1
+        true
+    }, { row =>
+        let .Some(expected) = s.run_one(row.case_id, row.result.replication.id, trial, final_count)
+            else { assert false; return }
+        assert row.result.outcome == expected.result.outcome
+        results += 1
+    })
+    assert samples == 12 && results == 12
+    let .Some(one) = s.run_one_observed("a=1,b=4", 2, plan, trial, final_count, { key, rep, row =>
+        assert key == "a=1,b=4" && rep.id == 2 && row.step == 2 && row.result == 16
+        true
+    }) else { assert false; return }
+    assert one.result.outcome == .Ok(17)
+    assert !s.stream_observed(plan, trial, final_count, { _, _, _ => false }, { _ => assert false })
+    assert !s.stream_range_observed(3, 2, plan, trial, final_count,
+        { _, _, _ => assert false; false }, { _ => assert false })
+}
+
+@tag("host_perf")
+test "streaming one hundred thousand scalar observations allocates no history" {
+    let .Some(sim) = trial(0, 42) else { assert false; return }
+    let .Some(plan) = ObservationSchedule.every(1, false) else { assert false; return }
+    assert sim.step()
+    let total: u64 = 0
+    let before = std.perf.heap_allocs()
+    let ok = sim.run_scheduled(100000, plan, final_count, { row =>
+        total += row.result
+        true
+    })
+    let after = std.perf.heap_allocs()
+    assert ok && total == 5000150000 && before == after
+}

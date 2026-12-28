@@ -67,3 +67,18 @@ test "the typed queue sweep reproduces the published grid and replays a single c
     let expected = measure(sim.model, sim.world)
     assert observed.served == expected.served && observed.waiting == expected.waiting
 }
+
+@tag("host_id")
+test "observe one queue replication without retaining every step" {
+    let p = Parameters { initial: 3, capacity: 32 }
+    let .Some(e) = simweft.Experiment.new(p, 42, 100, 16) else { assert false; return }
+    let .Some(plan) = simweft.ObservationSchedule.every(4, true) else { assert false; return }
+    let saved = simweft.BoundedObserver.new<Totals>(5)
+    let .Some(row) = e.run_one_observed(17, plan, create, measure, { _, sample => saved.push(sample) })
+        else { assert false; return }
+    let .Ok(last) = row.outcome else { assert false; return }
+    assert !saved.overflowed() && saved.items().len() == 5
+    assert saved.items()[0].result.waiting == 3
+    assert saved.items()[4].step == 16 && saved.items()[4].time == 160
+    assert saved.items()[4].result.waiting == last.waiting && saved.items()[4].result.served == last.served
+}

@@ -1,0 +1,29 @@
+namespace wasmrunner
+
+// Only this WASM wrapper imports the synchronous host callback. A borrowed
+// view of the current sample is valid until the callback returns.
+extern service Host {
+    fn sample(line: [u8]) -> bool = "simweft_sample"
+}
+
+@export("experiment_models")
+pub fn models(mut out: [u8]) -> u32 {
+    runner.write(runner.catalog(), mut out)
+}
+
+@export("experiment")
+pub fn experiment(index: u32, root: u64, count: u64, steps: u64, id: u64,
+    params: [u8], mut out: [u8]) -> u32 {
+    let reply = runner.request(index, root, count, steps, id, params) ?? return 0
+    runner.write(reply, mut out)
+}
+
+@export("experiment_observed")
+pub fn observed(index: u32, root: u64, count: u64, steps: u64, id: u64,
+    params: [u8], settings: [u8], mut out: [u8]) -> u32 needs { Host } {
+    let v = std.json.Value.parse_bytes(settings) ?? return 0
+    let plan = runner.schedule(v, steps) ?? return 0
+    let reply = runner.request_observed(index, root, count, steps, id, params,
+        .Some(move plan), { line => Host.sample(line) }) ?? return 0
+    runner.write(reply, mut out)
+}

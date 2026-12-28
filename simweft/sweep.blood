@@ -129,3 +129,46 @@ pub fn Sweep.run<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>,
     }
     rows
 }
+
+pub fn Sweep.run_one_observed<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>, case_id: str, id: u64,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (str, Replication, Sample<R>) -> bool) -> Option<SweepResult<R>> {
+    let e = s.experiment(case_id)?
+    let result = e.run_one_observed(id, schedule, create, project, { rep, point => sample(case_id, rep, point) })?
+    .Some(SweepResult { case_id: case_id.clone(), result: move result })
+}
+
+/// Visit the same replication range in every case. Return false if the
+/// schedule or range is invalid or the consumer stops accepting samples.
+pub fn Sweep.stream_range_observed<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>, start: u64, count: u64,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (str, Replication, Sample<R>) -> bool,
+    emit: SweepResult<R> -> ()) -> bool {
+    if start >= s.replications || count == 0 || count > s.replications - start { return false }
+    if schedule.count(s.steps).is_none() { return false }
+    for i in 0..s.case_count() {
+        let .Some(item) = s.case_at(i) else { return false }
+        let e = case_experiment(s, move item.config)
+        if !observe_case(e, item.case_id, start, count, schedule, create, project, sample, emit) { return false }
+    }
+    true
+}
+
+priv fn observe_case<C, T: std.Copy, M, R>(e: Experiment<C>, case_id: str, start: u64, count: u64,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (str, Replication, Sample<R>) -> bool,
+    emit: SweepResult<R> -> ()) -> bool {
+    for id in start..(start + count) {
+        let .Some(result) = e.run_one_observed(id, schedule, create, project,
+            { rep, point => sample(case_id, rep, point) }) else { return false }
+        emit(SweepResult { case_id: case_id.clone(), result: move result })
+    }
+    true
+}
+
+pub fn Sweep.stream_observed<C: std.Clone, T: std.Copy, M, R>(s: Sweep<C>,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (str, Replication, Sample<R>) -> bool,
+    emit: SweepResult<R> -> ()) -> bool {
+    s.stream_range_observed(0, s.replications, schedule, create, project, sample, emit)
+}

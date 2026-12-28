@@ -1,0 +1,36 @@
+namespace runner
+
+pub const REPLY_LIMIT: u64 = 1024 * 1024
+
+// Read the same declarative schedule on both sides of the WASM boundary.
+// Integer tokens stay in Blood, including step numbers beyond 2^53.
+pub fn schedule(v: std.json.Value, steps: u64) -> Option<simweft.ObservationSchedule> {
+    if !v.is_object() { return .None }
+    let initial = v.get_view("include_initial")
+    let include = if initial is .Some(flag) { flag.as_bool()? } else { false }
+    let fields: u64 = if initial.is_some() { 2 } else { 1 }
+    if v.len() != fields { return .None }
+    let plan = if v.get_view("every") is .Some(n) {
+        simweft.ObservationSchedule.every(n.as_u64()?, include)?
+    } else {
+        let .List { items } = v.get_view("at")? else { return .None }
+        let points = Vec.with_capacity<u64>(items.len())
+        for item in items.view_of() { points.push(item.as_u64()?) }
+        simweft.ObservationSchedule.at(move points, include)?
+    }
+    let _ = plan.count(steps)?
+    .Some(move plan)
+}
+
+priv fn encode_sample<R: std.Json>(rep: simweft.Replication, sample: simweft.Sample<R>) -> str {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_u64("replication_id", rep.id)
+    out.field_str("seed_algorithm", simweft.SEED_VERSION)
+    out.field_str("seed", "${rep.seed}")
+    out.field_u64("step", sample.step)
+    out.field_u64("time", sample.time)
+    out.field("result", sample.result)
+    out.end_object()
+    out.finish()
+}

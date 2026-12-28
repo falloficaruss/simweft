@@ -12,11 +12,12 @@ priv struct SweepPlan {
     count: u64,
     replications: u64,
     simulations: u64,
+    sampling: Option<Sampling>,
 }
 
 priv fn design(v: std.json.Value) -> Design fails { Problem } {
     if v.get_view("cases") is .Some(list) {
-        if v.len() != 6 { fail invalid("named cases cannot include grid or extra fields") }
+        if study_fields(v) != 6 { fail invalid("named cases cannot include grid or extra fields") }
         let .List { items } = list else { fail invalid("cases must be a nonempty array") }
         if items.len() == 0 { fail invalid("cases must be a nonempty array") }
         let names = Set.new<str>()
@@ -33,7 +34,7 @@ priv fn design(v: std.json.Value) -> Design fails { Problem } {
     let grid = v.get_view("grid") ?? fail invalid("provide a grid or named cases")
     let model = string_field(v, "model")?
     let version = string_field(v, "model_version")?
-    if v.len() != 8 { fail invalid("unknown sweep fields") }
+    if study_fields(v) != 8 { fail invalid("unknown sweep fields") }
     let .Object { keys, values } = grid else { fail invalid("grid must be an object") }
     if keys.len() == 0 { fail invalid("grid must have at least one parameter") }
     let axes = Vec.new<simweft.SweepAxis<std.json.Value>>()
@@ -64,7 +65,8 @@ priv fn sweep_plan(v: std.json.Value) -> SweepPlan fails { Problem } {
         .Grid { grid, .. } => grid.len(),
     }
     let simulations = reps.checked_mul(count) ?? fail invalid("total simulation count exceeds u64")
-    SweepPlan { name, shared: shared.finish(), design: move shape, count, replications: reps, simulations }
+    SweepPlan { name, shared: shared.finish(), design: move shape, count, replications: reps, simulations,
+        sampling: sampling(v, simulations)? }
 }
 
 // A listed case is also a complete entry for a named sweep.
@@ -99,7 +101,7 @@ priv fn case_spec(plan: SweepPlan, item: std.json.Value) -> std.json.Value fails
 // First pass validates even unselected cases, before printing or opening output.
 // Keep only the selected offset. A second pass reconstructs one case at a time.
 priv fn validate_cases(plan: SweepPlan, catalog: Vec<Model>, only: Option<str>,
-    send: (Job, u64) -> Result<str, Problem> from {}) -> Range fails { Problem } {
+    send: (Job, u64, str -> bool) -> Result<str, Problem> from {}) -> Range fails { Problem } {
     let chosen: Option<u64> = .None
     for i in 0..plan.count {
         let item = listed(plan, i)?
@@ -107,7 +109,7 @@ priv fn validate_cases(plan: SweepPlan, catalog: Vec<Model>, only: Option<str>,
         if only is .Some(key) && key == id { chosen = .Some(i) }
         try {
             let job = prepare(case_spec(plan, item)?, catalog)?
-            check_parameters(job, send(job, std.u64.MAX)?)?
+            check_parameters(job, send(job, std.u64.MAX, { _ => false })?)?
         } catch {
             Problem { code, message } => fail Problem { code, message: "case '$id' — $message" },
         }
@@ -117,9 +119,9 @@ priv fn validate_cases(plan: SweepPlan, catalog: Vec<Model>, only: Option<str>,
     Range { start: 0, end: plan.count }
 }
 
-priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64) -> Result<str, Problem> from {})
+priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64, str -> bool) -> Result<str, Problem> from {})
     needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
-    let source = sweep_source(sweep_input(s), catalog)?
+    let source = with_schedule(sweep_source(sweep_input(s), catalog)?, sweep_input(s).options)?
     let plan = sweep_plan(source)?
     let only: Option<str> = if s is .Run(_, filter, _) { filter.case.clone() } else { .None }
     let cases = validate_cases(plan, catalog, only, send)?
@@ -127,6 +129,7 @@ priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64) -> Result<str, Pr
         .Create(input, save) => {
             let dest = open_output(input.files, save.output)?
             defer close_output(move dest)?
+            reset_output(dest)?
             write_output(dest, pretty_json(source))?
         }
         .Validate(_) => {
@@ -136,6 +139,10 @@ priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64) -> Result<str, Pr
             out.field_u64("cases", plan.count)
             out.field_u64("replications", plan.replications)
             out.field_u64("simulations", plan.simulations)
+            if plan.sampling is .Some(config) {
+                out.field_u64("samples_per_replication", config.per_run)
+                out.field_u64("samples", config.total)
+            }
             out.end_object()
             out.newline()
             emit(out.view_of())?
@@ -148,13 +155,14 @@ priv fn sweep(s: Sweeps, catalog: Vec<Model>, send: (Job, u64) -> Result<str, Pr
         }
         .Run(input, _, options) => {
             let ids = selection(options, plan.replications)?
-            let dest = open_output(input.files, options.output)?
-            defer close_output(move dest)?
+            let dest = open_outputs(input.files, options, plan.sampling.is_some())?
+            defer close_outputs(move dest)?
             let failed: u64 = 0
             for i in cases.start..cases.end {
                 let item = listed(plan, i)?
                 let spec = case_spec(plan, item)?
                 let job = prepare(spec, catalog)?
+                job.sampling = plan.sampling.clone()
                 let metadata = std.json.object()
                 fields(mut metadata, spec)
                 metadata.push("sweep_name", .Str { value: plan.name.clone() })

@@ -159,6 +159,34 @@ The [executable example](../examples/queue/desk_tests.blood) checks the grid aga
 - `run_one(case_id, id, create, project)` returns a `SweepResult` with `case_id` and a complete `ReplicationResult` in `result`. Unknown addresses return `.None`. `experiment(case_id)` gives the selected fixed experiment.
 - `stream_range(start, count, create, project, emit)` visits the same range in every case, returning false for invalid ranges. `stream` visits every ID. `run` collects all results in a vector.
 
+## Schedule observations
+
+A [schedule](observation.blood) chooses when the model's read-only projection runs. Use `ObservationSchedule.every(4, true)` for steps 0, 4, 8 and so on, or `ObservationSchedule.at([1, 2, 4], false)` for selected steps. The boolean includes the initial state. A zero in the explicit list also includes it. Both constructors return `Option`. The interval must be positive and the explicit list must be nonempty and free of duplicates.
+
+The [queue example](../examples/queue/desk_tests.blood) keeps just five measurements from one replication. This test runs in the queue package.
+
+```blood
+@tag("host_id")
+test "sample the desk at four-step intervals" {
+    let p = Parameters { initial: 3, capacity: 32 }
+    let .Some(e) = simweft.Experiment.new(p, 42, 100, 16) else { assert false; return }
+    let .Some(plan) = simweft.ObservationSchedule.every(4, true) else { assert false; return }
+    let saved = simweft.BoundedObserver.new<Totals>(5)
+    let .Some(row) = e.run_one_observed(17, plan, create, measure, { _, sample => saved.push(sample) })
+        else { assert false; return }
+    let .Ok(last) = row.outcome else { assert false; return }
+    assert !saved.overflowed() && saved.items().len() == 5
+    assert saved.items()[4].result.waiting == last.waiting
+}
+```
+
+- `plan.count(steps)` predicts a complete study's sample count and rejects an explicit step beyond the duration. `plan.includes(step)` checks membership and `plan.step_at(index)` looks up a zero-based position without expanding periodic schedules.
+- `sim.run_scheduled(n, plan, project, emit)` advances up to n steps. The callback receives a borrowed `Sample<R>` with `step`, clock `time` and `result`. Split runs use absolute step numbers. They skip already completed steps. Returning `false` stops the call immediately. Check `sim.failure()` for a model failure.
+- `e.run_one_observed(id, plan, create, project, sample)` passes `(replication, sample)` to the callback. `e.stream_observed(plan, create, project, sample, emit)` also sends each terminal record to `emit`. Supply `start, count` before the plan to use `stream_range_observed`.
+- Sweeps offer the same methods. Supply `case_id` before `id` for replay. The sample callback receives `(case_id, replication, sample)`, and each terminal record is a `SweepResult`.
+- The sample callback returns `true` to continue. Returning `false` stops the stream or returns `.None` from single replay. An invalid selection or schedule also returns `false` or `.None`. A model failure produces a terminal error record and later replications continue. A failed step produces no sample.
+- A bounded observer clones each accepted sample. The first push beyond the limit returns `false` and sets `overflowed()`, preserving the earlier items. The cap is a count. For large or variable-size observations, write each sample directly from the callback. The engine retains no history unless the consumer stores it.
+
 ## Planning larger runs
 
 Use `w.each` for a single pass and `w.agents()` when a selection must survive changes to the world. Keep phase buffers on the model so later steps can reuse them. The engine chooses how to visit rows, update cells and find group members internally. These choices preserve the same ID order and simultaneous conflict rules.

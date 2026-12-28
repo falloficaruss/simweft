@@ -34,11 +34,14 @@ Usage: ./lab COMMAND [OPTIONS]
   sweep validate FILE | sweep list FILE
                      Preview counts or list stable case IDs and parameters
   sweep run FILE     Stream results [--case ID] [--replication ID] [--backend native|wasm]
+  For experiment run and sweep run, add --every N or --at 1,3,10
+                     [--include-initial] --samples PATH to record a time series
   compare A B        Locate the first differing field in two JSONL traces
   bench              Run interleaved native benchmarks [--trials 9]
   bench-experiment   Compare replication streams with a manual loop [--trials 9]
                      Add --sweep to compare ten populations with separate experiments
   bench-cli          Compare the standalone CLI with M2.1 [--backend native|wasm]
+  bench-observations Measure final-only, periodic and every-step reporting [--trials 9]
   profile            Time execution phases in an isolated build [--trials 9]
   scale              Run the synthetic scaling matrix [--help for workloads]
   compare-bench      Interleave M0, M1 and current releases [--trials 21]
@@ -56,7 +59,7 @@ case "$action" in
     help|--help|-h) usage; exit 0 ;;
     bootstrap) exec tools/bootstrap ;;
     run|experiment|sweep|compare|build|dist|verify-cli) ;;
-    test|verify|browser|mesa|bench|bench-experiment|bench-cli|profile|scale|compare-bench|all) ;;
+    test|verify|browser|mesa|bench|bench-experiment|bench-cli|bench-observations|profile|scale|compare-bench|all) ;;
     *) usage >&2; exit 2 ;;
 esac
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -64,6 +67,7 @@ if [[ ${1:-} == --help || ${1:-} == -h ]]; then
         profile|compare-bench) exec python3 tools/performance.py "$action" "$@" ;;
         bench-experiment) exec python3 tools/benchmark_experiments.py "$@" ;;
         bench-cli) exec python3 tools/benchmark_cli.py "$@" ;;
+        bench-observations) exec python3 tools/benchmark_observations.py "$@" ;;
         scale) exec python3 tools/scale.py "$@" ;;
     esac
 fi
@@ -92,7 +96,7 @@ modules() {
 
 runner_modules() {
     blood build runner --release --emit cdylib --emit-header .work/runner.h -o .work/runner.so
-    wasm_module runner runner
+    wasm_module wasmrunner runner
 }
 
 build_cli() {
@@ -112,7 +116,7 @@ companions() {
 
 build_companions() {
     wasm_module bridge lab
-    wasm_module runner runner
+    wasm_module wasmrunner runner
     companions
 }
 
@@ -164,6 +168,7 @@ case "$action" in
         python3 tools/verify.py verify
         python3 tools/verify_experiments.py
         python3 tools/verify_sweeps.py
+        python3 tools/verify_observations.py
         ;;
     browser)
         build_all
@@ -189,6 +194,11 @@ case "$action" in
         ;;
     bench) modules; measure "$@" ;;
     bench-experiment) modules; measure_experiments "$@" ;;
+    bench-observations)
+        blood build measure.main --release -o .work/measure
+        build_cli
+        python3 tools/benchmark_observations.py "$@"
+        ;;
     bench-cli)
         build_cli
         build_companions

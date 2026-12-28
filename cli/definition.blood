@@ -13,6 +13,7 @@ priv struct Job {
     replications: u64,
     steps: u64,
     params: str,
+    sampling: Option<Sampling>,
 }
 
 @derive(Copy)
@@ -138,7 +139,8 @@ priv fn prepare(v: std.json.Value, catalog: Vec<Model>) -> Job fails { Problem }
     let steps = integer_field(v, "steps")?
     let params = v.get_view("parameters") ?? fail invalid("missing experiment field 'parameters'")
     if !params.is_object() { fail invalid("parameters must be an object") }
-    if v.len() != 8 { fail invalid("unknown experiment fields") }
+    if study_fields(v) != 8 { fail invalid("unknown experiment fields") }
     let index = lookup(catalog, model, version)?
-    Job { index: index.to_u32(), root, replications, steps, params: canonical(params) }
+    Job { index: index.to_u32(), root, replications, steps, params: canonical(params),
+        sampling: sampling(v, replications)? }
 }

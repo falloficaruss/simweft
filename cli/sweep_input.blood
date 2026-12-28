@@ -52,6 +52,7 @@ priv fn varied(base: std.json.Value, variations: Vec<str>) -> std.json.Value fai
     for key in ["schema_version", "name", "model", "model_version", "root_seed", "replications", "steps"] {
         result.push(key, base.get_view(key) ?? fail invalid("missing $key"))
     }
+    copy_schedule(mut result, base)
     result.push("grid", axes.finish())
     result.finish()
 }
@@ -68,11 +69,17 @@ priv fn paired_files(paths: Vec<str>, catalog: Vec<Model>) -> std.json.Value
             if job.root != base.root { fail invalid("mismatched root_seed in $path") }
             if job.replications != base.replications { fail invalid("mismatched replications in $path") }
             if job.steps != base.steps { fail invalid("mismatched steps in $path") }
+            if job.sampling is .Some(a) && base.sampling is .Some(b) {
+                if a.schedule != b.schedule { fail invalid("mismatched observations in $path") }
+            } else if job.sampling.is_some() != base.sampling.is_some() {
+                fail invalid("mismatched observations in $path")
+            }
         } else {
             first = .Some(move job)
             for key in ["schema_version", "root_seed", "replications", "steps"] {
                 result.push(key, spec.get_view(key) ?? fail invalid("missing $key"))
             }
+            copy_schedule(mut result, spec)
         }
         let item = std.json.object()
         item.push("case_id", spec.get_view("name") ?? fail invalid("missing experiment name"))

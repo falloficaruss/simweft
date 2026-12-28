@@ -29,7 +29,38 @@ For a new study, `validate` accepts the same settings as `run` and prints a reus
 ./lab run wealth --count 24 --seed 9140336935745592861 --steps 8
 ```
 
-`--start` selects the first ID and `--limit` selects a count. The example visits IDs 15 to 19. The trace command takes the **derived seed** of ID 17. The trace includes the initial state and up to 64 steps. An experiment can run longer because it projects just the final state.
+`--start` selects the first ID and `--limit` selects a count. The example visits IDs 15 to 19. The trace command takes the **derived seed** of ID 17. The trace includes the initial state and up to 64 steps. An experiment can run longer and reports the final state by default.
+
+## Record a time series
+
+To follow a policy change at time 15, sample before and after it. Keep the final result in a separate file.
+
+```sh
+./lab experiment run --model claims --count 2 --steps 5 --replications 1 \
+  --at 1,2,4 --include-initial --samples .work/winners.jsonl --output .work/final.jsonl
+```
+
+| Step | Simulation time | Winner | West wins | East wins |
+|---:|---:|---|---:|---:|
+| 0 | 0 | Vacant | 0 | 0 |
+| 1 | 10 | 3 | 1 | 0 |
+| 2 | 20 | 4 | 1 | 1 |
+| 4 | 40 | 4 | 2 | 2 |
+
+The final record reports step 5, won by player 3. To repeat the [same study](claims-series.json) from a file, use `./lab experiment run examples/experiments/claims-series.json --samples .work/winners.jsonl`.
+
+For regular intervals, try the following commands. Validation writes the reusable definition to stdout and the expected number of samples to stderr. The pilot produces 20 samples per replication and 100 in total.
+
+```sh
+./lab experiment validate --model wealth --steps 200 --replications 5 --every 10 > .work/pilot-series.json
+./lab experiment run .work/pilot-series.json --samples .work/balances.jsonl --output .work/summary.jsonl
+```
+
+- Choose `--every N` for positive multiples of N, or `--at 1,10,50` for distinct step numbers within the study. Steps are visited in increasing order. Use `--include-initial` with either schedule or list zero explicitly. An interval longer than the run yields no periodic samples.
+- Save a schedule as an optional `observations` object, for example `{"every":10}` or `{"at":[1,2,4],"include_initial":true}`. An existing file without a schedule accepts the same sampling flags as a direct run. A saved schedule fixes the sampling steps. Keep the study file alongside its results.
+- Supply `--samples PATH` for a scheduled run. Use `--samples -` to pipe the series to another program while sending final records to `--output PATH`. Inputs and both outputs must be distinct. Each exported sample must fit in 1 MiB. A slow writer pauses the run.
+- Each JSON line contains the model, configuration, replication and seed fields, plus `step`, clock `time` and `result`. The field `steps` is the planned duration. A final step appears in the series only when selected. Match samples to outcomes by `replication_id` within this experiment. [Sweeps](../sweeps/README.md#follow-each-case-over-time) also require `case_id`.
+- Initialization failures yield no samples. Rejected steps leave a valid prefix and a final failure record. Keep those failures in your analysis. A host error can stop the entire batch before the final record is written.
 
 ## Definition format
 
@@ -74,7 +105,7 @@ The experiment name, model, parameters, order and total batch size never enter t
 
 ## Read output and failures
 
-Each line repeats the full definition and adds `replication_id`, `seed_algorithm`, `seed`, `completed_steps`, `status` and either `result` or `error`. Both seeds are decimal strings. Use a lossless JSON reader for large numeric IDs, counts and observations. The default destination is stdout. `--output PATH` replaces a file after validating the definition and selection, and refuses to overwrite the input definition. `--output -` writes to stdout. Diagnostics go to stderr.
+Each final line repeats the eight required fields and adds `replication_id`, `seed_algorithm`, `seed`, `completed_steps`, `status` and either `result` or `error`. Both seeds are decimal strings. The optional schedule stays in the study file so final records are identical with or without sampling. Use a lossless JSON reader for large numeric IDs, counts and observations. The default destination is stdout. `--output PATH` replaces a file after validating the definition and selection, and refuses to overwrite the input definition. `--output -` writes to stdout. Diagnostics go to stderr.
 
 The [queue model](../queue/desk.blood) serves one customer if possible, then draws zero, one or two arrivals. It rejects an arrival batch that exceeds capacity. To see partial failures, run
 
@@ -89,7 +120,7 @@ The [queue model](../queue/desk.blood) serves one customer if possible, then dra
 | 2 | ok | 2 | 1 waiting, 1 served |
 | 3 | failed | 1 | `step_rejected` |
 
-The command writes every record and exits with status 1. A failed factory gives `initialization`. Other codes are `step_rejected`, `signal_rejected`, `unhandled_signal` and `clock_exhausted`. Signal errors also carry the signal number. A failed step contributes no final observation. Validation errors exit with status 2 before running any simulation. A complete successful batch exits with status 0. Host I/O failures, traps and exhausted memory can interrupt a batch. The current host has a 1 MiB buffer for a single Blood reply.
+The command writes every record and exits with status 1. Add `--every 1 --include-initial --samples .work/desk.jsonl` to see nine samples. IDs 0 and 2 each produce three. ID 1 produces only the initial state. ID 3 produces the initial state and step 1. A failed factory gives `initialization`. Other codes are `step_rejected`, `signal_rejected`, `unhandled_signal` and `clock_exhausted`. Signal errors also carry the signal number. A failed step contributes no final observation. Validation errors exit with status 2 before running any simulation. A complete successful batch exits with status 0. Host I/O failures, traps and exhausted memory can interrupt a batch. The current host has a 1 MiB buffer for a single Blood reply.
 
 ## Use typed Blood calls
 
@@ -119,7 +150,7 @@ Use `e.run(create, project)` to collect an in-memory vector. Streaming retains o
 ## Register another model
 
 1. Create a Blood package with a dependency on `simweft` only. Add it to [workspace.blood](../../workspace.blood). Follow [queueing](../queue/desk.blood) for a typed configuration, validator, factory and final observation. Derive `std.Json` for the configuration and observation used at the CLI boundary. These types may also live in an adapter, as in the [five scenarios](../../runner/scenarios.blood).
-2. Add the model package to [the runner dependencies](../../runner/package.blood). In [registry.blood](../../runner/registry.blood), add a function like `queue` that calls `evaluate(request, params, mut w, validate, create, project)`. Add one `Entry` with a unique model ID and version. An optional `defaults` callback can write a typed example configuration for direct commands. Models without defaults require explicit parameters. The registry supplies both the catalog and dispatch for both targets.
+2. Add the model package to [the runner dependencies](../../runner/package.blood). In [registry.blood](../../runner/registry.blood), add a function like `queue` that calls `evaluate(request, params, mut w, send, validate, create, project)`. For an older adapter, append `send: str -> bool` to its signature and forward it after `mut w`. The same read-only projection runs at each selected step and on successful completion. Make sure it handles the initial state. Add one `Entry` with a unique model ID and version. An optional `defaults` callback can write a typed example configuration for direct commands. Models without defaults require explicit parameters. The registry supplies both the catalog and dispatch for both targets.
 3. Add a versioned JSON file and check it with `./lab experiment validate FILE`. Run it with both backends and check a known result against a directly seeded simulation. Add a control for its rules to [the verification suite](../../tools/verify_experiments.py). Give changed rules or result semantics a new model version.
 
 Registration happens at build time. Run `./lab dist` to bundle the updated registry for both targets. The [registration test](../../tests/registration/) exercises a seventh adapter without changing the CLI. Experiment files select compiled models and contain no executable code.

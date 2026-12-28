@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "wealth",
+  "model": "wealth",
+  "model_version": "1",
+  "root_seed": "42",
+  "replications": 10,
+  "steps": 1000,
+  "grid": {
+    "count": [
+      16,
+      32,
+      64
+    ]
+  },
+  "observations": {
+    "every": 10
+  }
+}

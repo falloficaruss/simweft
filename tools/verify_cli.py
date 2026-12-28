@@ -13,6 +13,7 @@ from experiment import MAX_U64, Prepared, decode, encode, registry, selection
 from experiment_host import NativeRunner
 from native import Native
 from verify import MODELS, maximum_count, same
+from verify_observations import verify_rejections, verify_series
 from verify_sweeps import check_invalid, check_shortcuts, verify_examples
 
 
@@ -30,7 +31,16 @@ class Installation:
                 raise RuntimeError("Node.js 18+ required to verify the WASM backend")
             (self.node_dir / "node").symlink_to(node)
 
-    def run(self, *args, status=0, node=False, executable=None, error=None):
+    def run(
+        self,
+        *args,
+        status=0,
+        node=False,
+        executable=None,
+        error=None,
+        notice=b"",
+        stdout=subprocess.PIPE,
+    ):
         env = {
             "PATH": str(self.node_dir if node else self.work / "no tools"),
             "HOME": str(self.work),
@@ -40,7 +50,8 @@ class Installation:
             [executable or self.exe, *map(str, args)],
             cwd=self.work,
             env=env,
-            capture_output=True,
+            stdout=stdout,
+            stderr=subprocess.PIPE,
             check=False,
             timeout=120,
         )
@@ -54,7 +65,7 @@ class Installation:
             raise AssertionError(
                 f"expected {error!r} for {args}, got {result.stderr!r}"
             )
-        if not status and result.stderr:
+        if not status and result.stderr != notice:
             raise AssertionError(f"unexpected diagnostic for {args}: {result.stderr!r}")
         return result.stdout
 
@@ -401,8 +412,8 @@ def registration(app, tmp):
     )
     with (src / "runner/registry.blood").open("a") as registry_source:
         registry_source.write("""
-priv fn stock(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, inventory.validate, inventory.create, inventory.measure)
+priv fn stock(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, inventory.validate, inventory.create, inventory.measure)
 }
 """)
     package = tmp / "custom install"
@@ -417,7 +428,7 @@ priv fn stock(request: Request, params: [u8], mut w: std.json.Writer) {
         [
             "blood",
             "build",
-            "runner",
+            "wasmrunner",
             "--release",
             "--emit",
             "cdylib",
@@ -476,6 +487,33 @@ priv fn stock(request: Request, params: [u8], mut w: std.json.Writer) {
     params = encode({"units": 5, "product": product})
     large = custom.paired(*args, "--parameters", params, "--replication", 0)
     same(product, json.loads(large)["result"]["product"], "multi-read reply")
+    # Each sample, including its projected string, exceeds the pipe capacity.
+    for node in (False, True):
+        samples = app.work / "custom.jsonl"
+        output = custom.run(
+            *args,
+            "--parameters",
+            params,
+            "--replication",
+            0,
+            "--every",
+            1,
+            "--samples",
+            samples,
+            "--backend",
+            "wasm" if node else "native",
+            node=node,
+        )
+        same(large, output, "custom sampled terminal")
+        records = list(map(json.loads, samples.read_bytes().splitlines()))
+        same([1, 2], [row["step"] for row in records], "custom sample steps")
+        same(
+            [4, 3],
+            [row["result"]["remaining"] for row in records],
+            "custom projections",
+        )
+        for row in records:
+            same(product, row["result"]["product"], "long sample")
     for units, code in [(5, None), (1, "step_rejected"), (0, "initialization")]:
         params = encode({"units": units, "product": "🍉"})
         output = custom.paired(*args, "--parameters", params, status=1 if code else 0)
@@ -496,6 +534,84 @@ priv fn stock(request: Request, params: [u8], mut w: std.json.Writer) {
     )
 
 
+def installed_series(run, examples, folder):
+    series = folder / "ts.jsonl"
+    run(
+        "experiment",
+        "run",
+        examples / "experiments/claims-series.json",
+        "--samples",
+        series,
+    )
+    rows = list(map(json.loads, series.read_bytes().splitlines()))
+    same([0, 1, 2, 4], [r["step"] for r in rows], "saved claims schedule")
+    same([None, 3, 4, 4], [r["result"]["winner_id"] for r in rows], "claims policy")
+
+    # Redirecting stdout through a shell must not bypass the input or output
+    # identity checks. Append mode lets us detect any changes made by the CLI.
+    definition = folder / "redirect.json"
+    original = (examples / "experiments/claims-series.json").read_bytes()
+    definition.write_bytes(original)
+    saved = series.read_bytes()
+    args = ("experiment", "run", definition)
+    with definition.open("ab") as dest:
+        run(*args, "--samples", "-", "--output", series, stdout=dest, status=2)
+        run(*args, "--samples", series, stdout=dest, status=2)
+    with series.open("ab") as dest:
+        run(*args, "--samples", series, stdout=dest, status=2)
+    same(original, definition.read_bytes(), "redirected input protected")
+    same(saved, series.read_bytes(), "redirected output protected")
+
+    grid = examples / "sweeps/wealth-series.json"
+    same(
+        3000, json.loads(run("sweep", "validate", grid))["samples"], "saved grid count"
+    )
+    result = run(
+        "sweep",
+        "run",
+        grid,
+        "--case",
+        "count=32",
+        "--replication",
+        7,
+        "--samples",
+        series,
+    )
+    records = series.read_bytes().splitlines()
+    same(100, len(records), "long replication")
+    same(
+        json.loads(result)["result"],
+        json.loads(records[-1])["result"],
+        "scheduled final",
+    )
+
+    # A single replication must be able to stream more than one ABI buffer.
+    run(
+        "experiment",
+        "run",
+        "--model",
+        "claims",
+        "--count",
+        2,
+        "--replications",
+        1,
+        "--steps",
+        10000,
+        "--every",
+        1,
+        "--samples",
+        series,
+    )
+    if series.stat().st_size <= 1024 * 1024:
+        raise AssertionError("expected more than one MiB in the time series")
+    with series.open("rb") as stream:
+        for step in range(1, 10001):
+            row = json.loads(stream.readline())
+            same(step, row["step"], "stream order")
+            same(4 - step % 2, row["result"]["winner_id"], "alternating winners")
+        same(b"", stream.readline(), "stream length")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -511,6 +627,35 @@ def main():
         verify_examples(app.paired, examples / "sweeps")
         check_shortcuts(app.paired, app.work, examples / "experiments")
         check_invalid(app.run, app.work)
+        for backend in ("native", "wasm"):
+            folder = app.work / backend
+            folder.mkdir()
+
+            def run(*args, status=0, backend=backend, stdout=subprocess.PIPE):
+                return app.run(
+                    *args,
+                    "--backend",
+                    backend,
+                    node=backend == "wasm",
+                    status=status,
+                    stdout=stdout,
+                )
+
+            verify_series(run, folder, examples)
+            installed_series(run, examples, folder)
+            verify_rejections(run, folder)
+            app.run(
+                "experiment",
+                "validate",
+                "--model",
+                "wealth",
+                "--every",
+                5,
+                "--backend",
+                backend,
+                node=backend == "wasm",
+                notice=b"3 samples per replication, 30 samples if all runs complete\n",
+            )
         registration(app, tmp)
 
 

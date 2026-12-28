@@ -45,13 +45,19 @@ pub fn Experiment.replication<C>(e: Experiment<C>, id: u64) -> Option<Replicatio
     .Some(descriptor(e.root, id))
 }
 
+priv fn fresh<C, T: std.Copy, M>(e: Experiment<C>, replication: Replication,
+    create: fn(C, u64) -> Option<Simulation<T, M>>) -> Option<Simulation<T, M>> {
+    let sim = create(e.config, replication.seed)?
+    if sim.world.seed() != replication.seed || sim.world.steps() != 0 || sim.failure().is_some() {
+        return .None
+    }
+    .Some(move sim)
+}
+
 priv fn execute<C, T: std.Copy, M, R>(e: Experiment<C>, replication: Replication,
     create: fn(C, u64) -> Option<Simulation<T, M>>,
     project: fn(M, World<T>) -> R) -> ReplicationResult<R> {
-    let .Some(sim) = create(e.config, replication.seed) else {
-        return ReplicationResult { replication, completed_steps: 0, outcome: .Err(.Initialization) }
-    }
-    if sim.world.seed() != replication.seed || sim.world.steps() != 0 || sim.failure().is_some() {
+    let .Some(sim) = fresh(e, replication, create) else {
         return ReplicationResult { replication, completed_steps: 0, outcome: .Err(.Initialization) }
     }
     // The clock has already advanced if a tick rejects its changes.
@@ -100,4 +106,47 @@ pub fn Experiment.run<C, T: std.Copy, M, R>(e: Experiment<C>,
         records.push(execute(e, descriptor(e.root, id), create, project))
     }
     records
+}
+
+/// Return None on invalid input or sink cancellation. Model failures still
+/// produce an ordinary terminal record, after any successful earlier samples.
+pub fn Experiment.run_one_observed<C, T: std.Copy, M, R>(e: Experiment<C>, id: u64,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (Replication, Sample<R>) -> bool) -> Option<ReplicationResult<R>> {
+    let replication = e.replication(id)?
+    let _ = schedule.count(e.duration)?
+    let .Some(sim) = fresh(e, replication, create) else {
+        return .Some(ReplicationResult { replication, completed_steps: 0, outcome: .Err(.Initialization) })
+    }
+    let end = sample_steps(mut sim, e.duration, schedule, project, { item => sample(replication, item) })
+    match move end {
+        .Stopped => .None,
+        .Failed(completed) => {
+            let cause = sim.failure()?
+            .Some(ReplicationResult { replication, completed_steps: completed, outcome: .Err(.Simulation(cause)) })
+        }
+        .Complete(last) => {
+            let value = last ?? project(sim.model, sim.world)
+            .Some(ReplicationResult { replication, completed_steps: e.duration, outcome: .Ok(move value) })
+        }
+    }
+}
+
+pub fn Experiment.stream_range_observed<C, T: std.Copy, M, R>(e: Experiment<C>, start: u64, count: u64,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (Replication, Sample<R>) -> bool,
+    emit: ReplicationResult<R> -> ()) -> bool {
+    if start >= e.count || count == 0 || count > e.count - start { return false }
+    for id in start..(start + count) {
+        let .Some(row) = e.run_one_observed(id, schedule, create, project, sample) else { return false }
+        emit(row)
+    }
+    true
+}
+
+pub fn Experiment.stream_observed<C, T: std.Copy, M, R>(e: Experiment<C>,
+    schedule: ObservationSchedule, create: fn(C, u64) -> Option<Simulation<T, M>>,
+    project: fn(M, World<T>) -> R, sample: (Replication, Sample<R>) -> bool,
+    emit: ReplicationResult<R> -> ()) -> bool {
+    e.stream_range_observed(0, e.count, schedule, create, project, sample, emit)
 }

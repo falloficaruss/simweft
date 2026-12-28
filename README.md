@@ -16,7 +16,7 @@ sha256sum --check SHA256SUMS
 ./bin/simweft run claims --count 2 --steps 4 --seed 42
 ```
 
-You can copy just `bin/simweft` for native use. For `--backend wasm`, install Node.js 18+ and keep `libexec/simweft` alongside `bin`. Both backends read files relative to your working directory. The [archive guide](cli/RELEASE.md) includes a first experiment and a replay.
+The CLI uses native execution by default. You can copy just `bin/simweft` for local research. To run the same Blood models on the WebAssembly target used in browser checks, install Node.js 18+, keep `libexec/simweft` alongside `bin` and add `--backend wasm`. Both backends read files relative to your working directory. Python is used for development checks and benchmarks. The [archive guide](cli/RELEASE.md) includes a first experiment and a replay.
 
 ### Build from source
 
@@ -103,6 +103,17 @@ Repeat `--vary` to combine parameters. Save a study once, check its size, then r
 
 For a paired comparison, run `./lab sweep run examples/sweeps/policies.json --replication 17`. All three policies start with seed `9140336935745592861`. The [sweep guide](examples/sweeps/README.md) explains the results, how to reuse existing experiment files and how to handle failed runs.
 
+## Record a time series
+
+Add `--every` and `--samples` to an experiment or sweep to follow the model over time. This example records the wealth distribution at steps 10, 20 and so on through 1,000.
+
+```sh
+./lab sweep run --model wealth --vary count=16,32,64 --steps 1000 \
+  --every 10 --samples .work/wealth-series.jsonl --output .work/wealth-final.jsonl
+```
+
+The three populations and ten replications give 3,000 samples and 30 final records. Each sample has the same model metrics as the final result. Simweft writes samples as the run progresses. Use `--at 1,2,4` for selected steps and `--include-initial` for step zero. See the [time series guide](examples/experiments/README.md#record-a-time-series) and [saved sweep](examples/sweeps/wealth-series.json).
+
 ## Reproduce a run
 
 To compare native and WebAssembly traces, install Node.js 18+ with WebAssembly support. The development tests, independent comparison tools and benchmarks also use Python 3.11+. Release checks use `readelf` from binutils.
@@ -125,12 +136,13 @@ Each of the five scenarios runs under 24 configurations, for 1,490 reference sna
 | `./lab build` | Build `.work/bin/simweft`, its WebAssembly companions, native test libraries and C headers |
 | `./lab dist` | Package the executable, optional WebAssembly support, examples, usage guide and checksums |
 | `./lab verify-cli` | Relocate the archive, exercise both backends and register a model in a disposable workspace |
-| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories, experiments and sweeps |
+| `./lab verify` | Run tests and compare native and Node WebAssembly trajectories, experiments, sweeps and scheduled observations |
 | `./lab browser` | Use headless Chromium for the WebAssembly comparison |
 | `./lab mesa` | Include the separate Mesa controls |
 | `./lab bench --trials 9` | Measure native storage layouts and all three models with GNU time available at `/usr/bin/time` |
 | `./lab bench-experiment` | Compare streaming replications with a manual loop, checking both against standalone traces |
 | `./lab bench-experiment --sweep` | Measure a typed grid against ten separate experiment loops through 100,000 simulations |
+| `./lab bench-observations` | Compare final-only, periodic and every-step reporting through 100,000 steps |
 | `./lab bench-cli` | Measure startup, throughput and peak memory against the M2.1 launcher from Git |
 | `./lab profile` | Time proposal, resolution, validation, commit and alliance work in an isolated native build |
 | `./lab scale --sizes 1000 10000` | Measure iteration, population churn, grid moves and membership queries |
@@ -148,6 +160,6 @@ For `mesa` and `all`, supply Git, a separate Mesa checkout and a Python environm
 - [`simweft/`](simweft/README.md) contains the modelling API. Its interfaces are experimental.
 - [`examples/claims/`](examples/claims/), [`examples/queue/`](examples/queue/) and [`models/`](models/) are ordinary consumers of the package.
 - [`cli/`](cli/) contains the Blood executable for traces, experiments, sweeps and comparison.
-- [`runner/`](runner/) registers models and their final observations for the experiment CLI.
+- [`runner/`](runner/) registers models and their measurements for both final and scheduled observations.
 - [`harness/`](harness/) owns the test exports and JSON snapshots. The library has no host bindings.
 - [`tools/`](tools/) contains the host adapters and verification code. [`benchmarks/`](benchmarks/) measures updates separately from trace generation.

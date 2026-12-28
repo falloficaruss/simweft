@@ -17,6 +17,6 @@ priv fn queue_defaults(mut w: std.json.Writer) {
     w.value(queueing.Parameters { initial: 3, capacity: 32 })
 }
 
-priv fn queue(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, queueing.validate, queueing.create, queueing.measure)
+priv fn queue(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, queueing.validate, queueing.create, queueing.measure)
 }

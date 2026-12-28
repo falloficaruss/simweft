@@ -2,9 +2,11 @@
 
 from base64 import b64encode
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from verify import encode_requests, verify
 from verify_experiments import verify_experiments
+from verify_observations import verify_series
 from verify_sweeps import command, verify_examples
 
 try:
@@ -58,9 +60,22 @@ def main():
             def experiment(request):
                 return page.evaluate("r => runner.call(r)", request).encode("utf-8")
 
+            def observed(request):
+                # These short controls retain at most five samples per request.
+                return page.evaluate(
+                    """r => {
+                        const samples = [];
+                        const reply = runner.call(r, line => samples.push(line));
+                        return [samples, reply];
+                    }""",
+                    request,
+                )
+
             try:
                 verify_experiments(experiment, run)
                 verify_examples(command, target=experiment)
+                with TemporaryDirectory(dir=".work") as work:
+                    verify_series(command, Path(work), browser=observed)
             finally:
                 page.evaluate("runner.close()")
         finally:

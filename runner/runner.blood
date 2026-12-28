@@ -1,13 +1,15 @@
 namespace runner
 
 // Internal transport. MAX cannot be a valid zero-based replication ID.
-@derive(Copy)
-priv struct Request { root: u64, count: u64, steps: u64, id: u64 }
+priv struct Request {
+    root: u64, count: u64, steps: u64, id: u64,
+    schedule: Option<simweft.ObservationSchedule>,
+}
 
 priv struct Entry {
     model: str,
     version: str,
-    run: fn(Request, [u8], mut std.json.Writer) -> (),
+    run: fn(Request, [u8], mut std.json.Writer, str -> bool) -> (),
     defaults: Option<fn(mut std.json.Writer) -> ()> = .None,
 }
 
@@ -33,7 +35,7 @@ priv fn failure(mut w: std.json.Writer, cause: simweft.ExperimentFailure) {
 }
 
 priv fn evaluate<C: std.Json, T: std.Copy, M, R: std.Json>(
-    request: Request, params: [u8], mut w: std.json.Writer,
+    request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool,
     validate: fn(C) -> Option<str>,
     create: fn(C, u64) -> Option<simweft.Simulation<T, M>>,
     project: fn(M, simweft.World<T>) -> R) {
@@ -58,8 +60,13 @@ priv fn evaluate<C: std.Json, T: std.Copy, M, R: std.Json>(
         w.field_str("invalid", "replications must be positive")
         return
     }
-    let .Some(row) = e.run_one(request.id, create, project) else {
-        w.field_str("invalid", "replication ID out of range")
+    let outcome = if request.schedule is .Some(schedule) {
+        e.run_one_observed(request.id, schedule, create, project, { rep, sample =>
+            send(encode_sample(rep, sample))
+        })
+    } else { e.run_one(request.id, create, project) }
+    let .Some(row) = move outcome else {
+        w.field_str("invalid", "invalid replication or interrupted observation stream")
         return
     }
     w.field_u64("replication_id", row.replication.id)
@@ -78,7 +85,7 @@ priv fn evaluate<C: std.Json, T: std.Copy, M, R: std.Json>(
     }
 }
 
-priv fn write(src: [u8], mut out: [u8]) -> u32 {
+pub fn write(src: [u8], mut out: [u8]) -> u32 {
     if src.len() > out.len() { return 0 }
     for i in 0..src.len() { out[i] = src[i] }
     src.len().to_u32()
@@ -102,12 +109,22 @@ pub fn catalog() -> str {
 }
 
 pub fn request(index: u32, root: u64, count: u64, steps: u64, id: u64, params: [u8]) -> Option<str> {
+    request_observed(index, root, count, steps, id, params, .None, { _ => false })
+}
+
+pub fn request_observed(index: u32, root: u64, count: u64, steps: u64, id: u64,
+    params: [u8], move schedule: Option<simweft.ObservationSchedule>, send: str -> bool) -> Option<str> {
     let entries = registry()
     if index.to_u64() >= entries.len() { return .None }
     let run = entries[index.to_u64()].run
     let w = std.json.Writer.new()
     w.begin_object()
-    run(Request { root, count, steps, id }, params, mut w)
+    let stopped = false
+    run(Request { root, count, steps, id, schedule: move schedule }, params, mut w, { line =>
+        stopped = line.len() > REPLY_LIMIT || !send(line)
+        !stopped
+    })
+    if stopped { return .None }
     w.end_object()
     .Some(w.finish())
 }

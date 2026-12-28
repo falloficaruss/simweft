@@ -42,6 +42,20 @@ Each size is the number of replications **per configuration**. The ten wealth po
 
 Both paths warm up once per configuration before measuring. The sweep interval includes construction, validation, point generation and streaming. The report in `.work/sweep-benchmark.json` includes raw samples, throughput, peak RSS, allocation counts and bytes. A ratio above one means the sweep took longer. All IDs here fit in Blood's inline string storage. Longer labels can incur additional copying. This workload excludes CLI serialization and WebAssembly transport.
 
+## Measuring scheduled observations
+
+```sh
+./lab bench-observations --trials 9
+```
+
+The [driver](../tools/benchmark_observations.py) runs claims with two players, root 42 and replication ID 0 at 1,000, 10,000 and 100,000 steps. It compares final-only results, every hundredth step and every step. The fixed population and alternating winners give a direct reference for every observation. Each measured run uses a fresh process with a 90-second timeout. The first trial per schedule and size is discarded, and the first schedule rotates each trial.
+
+- [Typed Blood](observations.blood) warms up with a separate 100-step replication, then times a fresh experiment including initialization, a scalar projection of team scores and winner, and a running checksum. The driver predicts the checksum independently. Allocation calls and bytes cover the measured Blood interval.
+- The native CLI measurement includes startup, GNU time, the timeout wrapper and JSON Lines output. Each sample stream goes to a temporary file. The driver compares its SHA-256 with independently generated rows and verifies the final record after stopping the timer. Sample bytes exclude the final record. Throughput counts simulation steps per second.
+- Peak RSS covers the whole process in each measurement. The report in `.work/observation-benchmark.json` includes raw trials, median times, throughput, peak RSS, output sizes, tool versions and executable hashes.
+
+Sampling more frequently increases output volume even when memory stays flat. On the two-player example, recording every step for 100,000 steps writes about 32 MB of samples. Recording every hundredth step writes about 320 kB. Model state, input schedules and per-sample payloads can have their own memory costs.
+
 ## Comparing releases
 
 ### Standalone command line

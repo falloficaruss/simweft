@@ -1,0 +1,105 @@
+namespace simweft
+
+/// Steps are absolute within a simulation. A periodic schedule starts at the
+/// first positive multiple. An explicit zero also selects the initial state.
+@derive(Eq)
+pub struct ObservationSchedule {
+    priv interval: u64,
+    priv selected: Vec<u64>,
+    priv initial: bool,
+}
+
+pub fn ObservationSchedule.every(interval: u64, include_initial: bool) -> Option<ObservationSchedule> {
+    if interval == 0 { return .None }
+    .Some(ObservationSchedule { interval, selected: [], initial: include_initial })
+}
+
+pub fn ObservationSchedule.at(move steps: Vec<u64>, include_initial: bool) -> Option<ObservationSchedule> {
+    if steps.is_empty() { return .None }
+    steps.sort()
+    for i in 0..steps.len() {
+        if steps[i] > std.u64.MAX / TICK || (i > 0 && steps[i] == steps[i - 1]) { return .None }
+    }
+    let initial = include_initial || steps[0] == 0
+    if steps[0] == 0 { let _ = steps.remove(0) ?? return .None }
+    .Some(ObservationSchedule { interval: 0, selected: move steps, initial })
+}
+
+pub fn ObservationSchedule.includes(s: ObservationSchedule, step: u64) -> bool {
+    if step == 0 { return s.initial }
+    if s.interval > 0 { return step % s.interval == 0 }
+    let _ = s.selected.binary_search(step) ?? return false
+    true
+}
+
+/// Look up a zero-based sample position without expanding the schedule.
+/// A periodic schedule extends to the limit of the simulation clock.
+pub fn ObservationSchedule.step_at(s: ObservationSchedule, index: u64) -> Option<u64> {
+    if s.initial && index == 0 { return .Some(0) }
+    let offset = if s.initial { index - 1 } else { index }
+    if s.interval == 0 { return s.selected.get_cloned(offset) }
+    if offset >= (std.u64.MAX / TICK) / s.interval { return .None }
+    .Some((offset + 1) * s.interval)
+}
+
+/// Expected sample count for a complete run. Reject an explicit step beyond
+/// the study horizon, even if a replication might fail before reaching it.
+pub fn ObservationSchedule.count(s: ObservationSchedule, steps: u64) -> Option<u64> {
+    if steps > std.u64.MAX / TICK { return .None }
+    if !s.selected.is_empty() && s.selected[s.selected.len() - 1] > steps { return .None }
+    let n = if s.interval > 0 { steps / s.interval } else { s.selected.len() }
+    .Some(if s.initial { n + 1 } else { n })
+}
+
+@derive(Copy)
+pub struct Sample<R> { pub step: u64, pub time: u64, pub result: R }
+
+/// Retain at most limit samples. A rejected push sets a sticky overflow flag
+/// and returns false, so it can also stop a streaming callback immediately.
+pub struct BoundedObserver<R> {
+    priv limit: u64,
+    priv samples: Vec<Sample<R>>,
+    priv full: bool,
+}
+
+pub fn BoundedObserver.new<R>(limit: u64) -> BoundedObserver<R> {
+    BoundedObserver { limit, samples: [], full: false }
+}
+
+pub fn BoundedObserver.items<R>(o: BoundedObserver<R>) -> [Sample<R>] { o.samples.view_of() }
+pub fn BoundedObserver.overflowed<R>(o: BoundedObserver<R>) -> bool { o.full }
+
+pub fn BoundedObserver.push<R: std.Clone>(mut o: BoundedObserver<R>, sample: Sample<R>) -> bool {
+    if o.samples.len() == o.limit { o.full = true; return false }
+    o.samples.push(sample.clone())
+    true
+}
+
+// Reuse the last projection when the final step is also a sample. Keep a
+// consumer's request to stop distinct from a rejected model callback.
+@derive(Copy)
+priv enum SampleEnd<R> { Complete(Option<R>), Failed(u64), Stopped }
+
+priv fn sample_steps<T: std.Copy, M, R>(mut s: Simulation<T, M>, steps: u64,
+    schedule: ObservationSchedule, project: fn(M, World<T>) -> R, emit: Sample<R> -> bool) -> SampleEnd<R> {
+    let completed: u64 = 0
+    loop {
+        let step = s.world.steps()
+        if (completed > 0 || step == 0) && schedule.includes(step) {
+            let sample = Sample { step, time: s.world.time(), result: project(s.model, s.world) }
+            if !emit(sample) { return .Stopped }
+            if completed == steps { return .Complete(.Some(move sample.result)) }
+        }
+        if completed == steps { return .Complete(.None) }
+        if !s.step() { return .Failed(completed) }
+        completed += 1
+    }
+}
+
+/// Visit only requested steps, including later parts of a split run. A false
+/// callback stops at the sampled step without marking the simulation failed.
+pub fn Simulation.run_scheduled<T: std.Copy, M, R>(mut s: Simulation<T, M>, steps: u64,
+    schedule: ObservationSchedule, project: fn(M, World<T>) -> R, emit: Sample<R> -> bool) -> bool {
+    if s.stopped.is_some() || steps > std.u64.MAX / TICK - s.world.steps() { return false }
+    sample_steps(mut s, steps, schedule, project, emit) is .Complete(_)
+}

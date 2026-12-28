@@ -24,6 +24,11 @@ pub fn sample(a: Mark, b: Mark, c: Mark, d: Mark, checksum: u64) -> Sample {
 // Each sample is one native process. Arguments and output are outside all phases.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
+    if args.len() == 3 && args[0] == "observations" {
+        let result = measure_observations(args) ?? return 1
+        std.sys.Stdio.write_out(std.json.encode(result)) ?? return 1
+        return 0
+    }
     if args.len() == 7 && args[0] == "scale" {
         let result = scale(args) ?? return 1
         std.sys.Stdio.write_out(std.json.encode(result)) ?? return 1

@@ -74,6 +74,12 @@ priv struct Direct {
     replications: Option<str>,
     @cli.Command(help: "Steps per run (default 16)")
     steps: Option<str>,
+    @cli.Command(help: "Sample every N completed steps", conflicts: "at")
+    every: Option<str>,
+    @cli.Command(help: "Sample specific steps, e.g. 1,10,50")
+    at: Option<str>,
+    @cli.Command(help: "Also sample the initialized world at step zero")
+    include_initial: bool,
     target: Backend,
 }
 
@@ -87,6 +93,8 @@ priv struct Selection {
     limit: Option<str>,
     @cli.Command(help: "JSON Lines destination (default stdout)")
     output: Option<str>,
+    @cli.Command(help: "Separate JSON Lines file for scheduled samples")
+    samples: Option<str>,
 }
 
 @derive(cli.Command)

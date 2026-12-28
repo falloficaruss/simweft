@@ -39,13 +39,13 @@ priv fn exchange(mut child: std.sys.IoChild, request: str) -> Result<str, Proble
     loop {
         let n = child.read_stdout_some(mut data) ?? return .Err(runtime("failed to read WASM reply"))
         if n == 0 { return .Err(runtime("WASM runner exited without a reply")) }
-        if data.len() > REPLY_LIMIT + 1 { return .Err(runtime("WASM reply exceeds 1 MiB")) }
+        if data.len() > runner.REPLY_LIMIT + 1 { return .Err(runtime("WASM reply exceeds 1 MiB")) }
         if data.view_of()[data.len() - 1] == 10 { break }
     }
     .Ok(data.into_str() ?? return .Err(runtime("invalid UTF-8 in WASM reply")))
 }
 
-priv fn wasm_request(mut child: std.sys.IoChild, job: Job, id: u64) -> Result<str, Problem> {
+priv fn wasm_request(mut child: std.sys.IoChild, job: Job, id: u64, sample: str -> bool) -> Result<str, Problem> {
     // Pass integer arguments as decimal strings and leave arbitrary parameter
     // JSON opaque. JavaScript Number would lose precision above 2^53.
     let line = std.json.Writer.new()
@@ -56,7 +56,46 @@ priv fn wasm_request(mut child: std.sys.IoChild, job: Job, id: u64) -> Result<st
     line.str("${job.steps}")
     line.str("$id")
     line.str(job.params)
+    if id != std.u64.MAX && job.sampling is .Some(plan) {
+        line.str(plan.json)
+        line.end_array()
+        line.newline()
+        return stream_replies(mut child, line.finish(), sample)
+    }
     line.end_array()
     line.newline()
     exchange(mut child, line.finish())
+}
+
+// Node may split a record at any byte or deliver multiple in a single read.
+// A '+' precedes each sample, followed by one unprefixed terminal reply.
+priv fn stream_replies(mut child: std.sys.IoChild, request: str,
+    sample: str -> bool) -> Result<str, Problem> {
+    child.write_all(request) ?? return .Err(runtime("failed to send WASM request"))
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = child.read_stdout_some(mut chunk) ?? return .Err(runtime("failed to read WASM reply"))
+        if n == 0 { return .Err(runtime("WASM runner exited during observations")) }
+        let bytes = chunk.view_of()
+        let start: u64 = 0
+        for i in 0..n {
+            if bytes[i] != 10 { continue }
+            line.push_bytes(bytes[start..i])
+            let frame = line.view_of()
+            if frame.len() == 0 { return .Err(runtime("empty WASM reply")) }
+            if frame[0] != '+' {
+                if i + 1 != n || frame.len() > runner.REPLY_LIMIT { return .Err(runtime("invalid final WASM reply")) }
+                return .Ok(line.into_str() ?? return .Err(runtime("invalid UTF-8 in WASM reply")))
+            }
+            if frame.len() > runner.REPLY_LIMIT + 1 { return .Err(runtime("WASM sample exceeds 1 MiB")) }
+            let value = std.text.from_utf8_slice(frame[1..]) ?? return .Err(runtime("invalid UTF-8 in WASM sample"))
+            if !sample(value) { return .Err(runtime("sample writer stopped")) }
+            start = i + 1
+            line.clear()
+        }
+        line.push_bytes(bytes[start..])
+        if line.len() > runner.REPLY_LIMIT + 1 { return .Err(runtime("WASM reply exceeds 1 MiB")) }
+    }
 }

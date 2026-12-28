@@ -42,16 +42,16 @@ priv fn distribution(model: models.Wealth, w: simweft.World<models.Wallet>) -> D
     Distribution { total_wealth: total, zero_wealth_count: zeroes, maximum_wealth: maximum }
 }
 
-priv fn wealth(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, population, exchange, distribution)
+priv fn wealth(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, population, exchange, distribution)
 }
 
-priv fn limited(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, population, restrict, distribution)
+priv fn limited(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, population, restrict, distribution)
 }
 
-priv fn intervention(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, population, change_rule, distribution)
+priv fn intervention(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, population, change_rule, distribution)
 }
 
 priv fn parties(p: Population, seed: u64) -> Option<simweft.Simulation<models.Party, models.Alliances>> {
@@ -71,8 +71,8 @@ priv fn levels(model: models.Alliances, w: simweft.World<models.Party>) -> Level
     Levels { founder_count: original, alliance_count: w.len() - original, maximum_level: maximum }
 }
 
-priv fn alliance(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, founders, parties, levels)
+priv fn alliance(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, founders, parties, levels)
 }
 
 priv fn contest(p: Population, seed: u64) -> Option<simweft.Simulation<claims.State, claims.Contest>> {
@@ -93,6 +93,6 @@ priv fn score(model: claims.Contest, w: simweft.World<claims.State>) -> Score {
     Score { west_wins: wins(w, 1), east_wins: wins(w, 2), winner_id }
 }
 
-priv fn site_claims(request: Request, params: [u8], mut w: std.json.Writer) {
-    evaluate(request, params, mut w, population, contest, score)
+priv fn site_claims(request: Request, params: [u8], mut w: std.json.Writer, send: str -> bool) {
+    evaluate(request, params, mut w, send, population, contest, score)
 }

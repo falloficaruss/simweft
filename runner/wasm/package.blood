@@ -1,0 +1,9 @@
+Package {
+    name: "wasmrunner"
+    caps: []
+    deps: [Dep { name: "runner", caps: [], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["experiment_models", "experiment", "experiment_observed", "simweft_sample"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}
