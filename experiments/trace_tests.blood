@@ -1,0 +1,13 @@
+namespace simweft
+
+test "P06 rejected inputs leave the output slice unchanged" {
+    let bytes = Vec.filled<u8>(32768, 77)
+    assert simulate(0, 42, 1, 0, 0, mut bytes.items.slice_mut(0, 16)) == 0
+    assert simulate(4, 42, 1, 0, 0, mut bytes) == 0
+    assert simulate(0, 42, 0, 1, 0, mut bytes) == 0
+    assert simulate(0, 42, 257, 1, 0, mut bytes) == 0
+    assert simulate(2, 42, 65, 1, 0, mut bytes) == 0
+    assert simulate(1, 42, 1, 65, 0, mut bytes) == 0
+    assert simulate(1, 42, 1, 1, 2, mut bytes) == 0
+    for b in bytes { assert b == 77 }
+}

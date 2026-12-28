@@ -1,0 +1,170 @@
+namespace simweft
+
+@derive(Eq, Ord, Show)
+pub struct Membership { member: Agent, group: Agent, relation: str }
+pub struct GroupName { agent: Agent, name: str }
+@derive(Copy)
+pub struct MissingAgent { agent: Agent }
+@derive(Copy)
+pub struct AmbiguousGroup { first: Agent, second: Agent }
+
+/// Individuals and groups share an ID space. The M0 graph uses an edge list
+/// to make the invariants visible before adding secondary indexes.
+pub struct Society<T: std.Copy> {
+    priv agents: Population<T>,
+    priv names: Vec<GroupName>,
+    priv edges: Vec<Membership>,
+}
+
+pub fn Society.new<T: std.Copy>(capacity: u64) -> Society<T> {
+    Society { agents: Population.new<T>(capacity), names: [], edges: [] }
+}
+
+pub fn Society.add<T: std.Copy>(mut s: Society<T>, state: T) -> Agent {
+    s.agents.add(state)
+}
+
+pub fn Society.next_id<T: std.Copy>(s: Society<T>) -> u64 { s.agents.slots.len() }
+
+pub fn Society.get<T: std.Copy>(s: Society<T>, a: Agent) -> Option<T> {
+    a.read(s.agents)
+}
+
+pub fn Society.set<T: std.Copy>(mut s: Society<T>, a: Agent, state: T) -> bool {
+    s.agents.set(a, state)
+}
+
+priv fn link(mut edges: Vec<Membership>, group: Agent, member: Agent, relation: str) {
+    let edge = Membership { member, group, relation: relation.clone() }
+    if !edges.contains(edge) { edges.push(move edge) }
+}
+
+/// Match on group name and overlap with any input member, across relations.
+/// Validate the whole request before changing attributes or adding a single edge.
+pub fn Society.create<T: std.Copy>(mut s: Society<T>, name: str, members: Vec<Agent>, state: T) -> Agent
+    fails { MissingAgent, AmbiguousGroup }
+{
+    for member in members {
+        if !s.agents.live(member) { fail MissingAgent { agent: member } }
+    }
+    let found: Option<Agent> = .None
+    for label in s.names {
+        if label.name != name { continue }
+        for edge in s.edges {
+            if edge.group == label.agent && members.contains(edge.member) {
+                if found is .Some(first) {
+                    fail AmbiguousGroup { first, second: label.agent }
+                }
+                found = .Some(label.agent)
+                break
+            }
+        }
+    }
+    let group = if found is .Some(existing) {
+        let _ = s.agents.set(existing, state)
+        existing
+    } else {
+        let created = s.agents.add(state)
+        s.names.push(GroupName { agent: created, name: name.clone() })
+        created
+    }
+    for member in members { link(mut s.edges, group, member, "member") }
+    group
+}
+
+pub fn Society.add_member<T: std.Copy>(mut s: Society<T>, group: Agent, member: Agent, relation: str)
+    fails { MissingAgent }
+{
+    if !s.agents.live(group) { fail MissingAgent { agent: group } }
+    if !s.agents.live(member) { fail MissingAgent { agent: member } }
+    link(mut s.edges, group, member, relation)
+}
+
+pub fn Society.remove_member<T: std.Copy>(mut s: Society<T>, group: Agent, member: Agent, relation: str) {
+    s.edges.retain { e => e.group != group || e.member != member || e.relation != relation }
+}
+
+priv fn neighbours(edges: [Membership], a: Agent, relation: Option<str>, downward: bool) -> Vec<Agent> {
+    let result = Vec.new<Agent>()
+    for e in edges {
+        if relation is .Some(label) {
+            if e.relation != label { continue }
+        }
+        let src = if downward { e.group } else { e.member }
+        let dst = if downward { e.member } else { e.group }
+        if src == a && !result.contains(dst) { result.push(dst) }
+    }
+    result.sort()
+    result
+}
+
+pub fn Society.members_of<T: std.Copy>(s: Society<T>, group: Agent, relation: Option<str>) -> Vec<Agent> {
+    neighbours(s.edges, group, relation, true)
+}
+
+pub fn Society.groups_of<T: std.Copy>(s: Society<T>, agent: Agent, relation: Option<str>) -> Vec<Agent> {
+    neighbours(s.edges, agent, relation, false)
+}
+
+/// Breadth-first traversal assigns each agent its nearest structural depth.
+pub fn Society.at_level<T: std.Copy>(s: Society<T>, root: Agent, depth: u64, relation: Option<str>) -> Vec<Agent>
+    fails { MissingAgent }
+{
+    if !s.agents.live(root) { fail MissingAgent { agent: root } }
+    let seen = Vec.filled<bool>(s.agents.slots.len(), false)
+    seen[root.id] = true
+    let level: Vec<Agent> = [root]
+    for _ in 0..depth {
+        if level.is_empty() { break }
+        let children = Vec.new<Agent>()
+        for parent in level {
+            for child in s.members_of(parent, relation) {
+                if seen[child.id] { continue }
+                seen[child.id] = true
+                children.push(child)
+            }
+        }
+        level = move children
+    }
+    level
+}
+
+pub fn Society.query_memberships<T: std.Copy>(s: Society<T>, a: Agent, relation: Option<str>) -> Vec<Membership> {
+    let view_edges = Vec.new<Membership>()
+    for e in s.edges {
+        if relation is .Some(label) {
+            if e.relation != label { continue }
+        }
+        if e.group == a || e.member == a { view_edges.push(e.clone()) }
+    }
+    view_edges.sort()
+    view_edges
+}
+
+pub fn Society.snapshot<T: std.Copy>(s: Society<T>, a: Agent) -> Vec<Membership> {
+    s.query_memberships(a, .None)
+}
+
+priv fn detach(mut edges: Vec<Membership>, a: Agent) {
+    edges.retain { e => e.group != a && e.member != a }
+}
+
+pub fn Society.deactivate<T: std.Copy>(mut s: Society<T>, a: Agent) -> Vec<Membership> {
+    let before = s.snapshot(a)
+    detach(mut s.edges, a)
+    before
+}
+
+/// Both ordinary agent removal and group dissolution clean both directions.
+pub fn Society.remove<T: std.Copy>(mut s: Society<T>, a: Agent) -> bool {
+    if !s.agents.remove(a) { return false }
+    detach(mut s.edges, a)
+    s.names.retain { label => label.agent != a }
+    true
+}
+
+pub fn Society.dissolve<T: std.Copy>(mut s: Society<T>, a: Agent) -> Vec<Membership> {
+    let before = s.snapshot(a)
+    let _ = s.remove(a)
+    before
+}

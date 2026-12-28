@@ -1,0 +1,6 @@
+Package {
+    name: "measure"
+    entry: "measure.main"
+    caps: [.Env, .Stdio]
+    deps: [Dep { name: "simweft", caps: [] }]
+}

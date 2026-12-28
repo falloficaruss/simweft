@@ -1,0 +1,76 @@
+namespace simweft
+
+pub const TICK: u64 = 10
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind { Tick, Signal(u64) }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Event {
+    time: u64,
+    priority: u64,
+    order: u64,
+    token: u64,
+    interval: u64,
+    kind: Kind,
+}
+
+// BinaryHeap has a max root. Earlier time, lower priority number and earlier
+// insertion therefore compare greater. Order is unique within this clock.
+impl std.Ord for Event {
+    fn cmp(a: Event, b: Event) -> std.Ordering {
+        if a.time != b.time { return b.time.cmp(a.time) }
+        if a.priority != b.priority { return b.priority.cmp(a.priority) }
+        b.order.cmp(a.order)
+    }
+    fn unordered(e: Event) -> bool { false }
+}
+
+pub struct Clock {
+    now: u64,
+    serial: u64,
+    pending: std.BinaryHeap<Event>,
+    active: Set<u64>,
+}
+
+pub fn Clock.new() -> Clock {
+    Clock { now: 0, serial: 0, pending: std.BinaryHeap.new(), active: Set.new() }
+}
+
+priv fn enqueue(mut q: Clock, time: u64, priority: u64, kind: Kind, interval: u64) -> u64 {
+    q.serial += 1
+    let token = q.serial
+    let _ = q.active.insert(token)
+    q.pending.push(Event { time, priority, kind, order: token, token, interval })
+    token
+}
+
+pub fn Clock.at(mut q: Clock, time: u64, priority: u64, kind: Kind) -> Option<u64> {
+    if time < q.now { return .None }
+    .Some(enqueue(mut q, time, priority, kind, 0))
+}
+
+pub fn Clock.every(mut q: Clock, interval: u64, priority: u64, kind: Kind) -> Option<u64> {
+    if interval == 0 || interval > std.u64.MAX - q.now { return .None }
+    let time = q.now + interval
+    .Some(enqueue(mut q, time, priority, kind, interval))
+}
+
+pub fn Clock.cancel(mut q: Clock, token: u64) -> bool { q.active.remove(token) }
+
+/// Rescheduling keeps the cancellation token but takes a fresh queue position.
+pub fn Clock.next(mut q: Clock) -> Option<Event> {
+    while !q.pending.is_empty() {
+        let .Some(e) = q.pending.pop() else { return .None }
+        if !q.active.contains(e.token) { continue }
+        q.now = e.time
+        if e.interval != 0 && e.interval <= std.u64.MAX - e.time {
+            q.serial += 1
+            q.pending.push(Event { time: e.time + e.interval, order: q.serial, ..e })
+        } else {
+            let _ = q.active.remove(e.token)
+        }
+        return .Some(e)
+    }
+    .None
+}

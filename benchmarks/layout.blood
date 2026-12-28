@@ -1,0 +1,126 @@
+namespace measure
+
+// Identical ID space, identical live IDs (multiples of stride), identical
+// initial values. Scan uses only x and speed. The lookup reads every field.
+@derive(Copy)
+pub struct Particle { x: u64, speed: u64, y: u64, coins: u64, team: u64 }
+
+pub fn particle(id: u64) -> Particle {
+    Particle { x: id % 1024, speed: 1 + id % 7, y: id / 1024, coins: id % 23, team: id % 11 }
+}
+
+priv fn score(id: u64, p: Particle) -> u64 {
+    id + p.x + p.speed + p.y + p.coins + p.team
+}
+
+// An odd stride permutes all slots of a power-of-two array exactly once.
+priv fn slot(i: u64, n: u64) -> u64 { (i * 104729 + 17) & (n - 1) }
+
+pub fn records(n: u64, rounds: u64, stride: u64) -> Sample {
+    let start = mark()
+    let rows = Vec.with_capacity<simweft.Row<Particle>>(n)
+    for i in 1..=n {
+        let id = if i % stride == 0 { i } else { 0 }
+        rows.push(simweft.Row { agent: simweft.Agent { id }, state: particle(id) })
+    }
+    let ready = mark()
+    for _ in 0..rounds {
+        for row in mut rows {
+            if row.agent.id != 0 { row.state.x += row.state.speed }
+        }
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    for i in 0..n {
+        let row = rows[slot(i, n)]
+        if row.agent.id != 0 { sum += score(row.agent.id, row.state) }
+    }
+    let check = sum.black_box()
+    sample(start, ready, advanced, mark(), check)
+}
+
+pub fn columns(n: u64, rounds: u64, stride: u64) -> Sample {
+    let start = mark()
+    let ids = Vec.with_capacity<u64>(n)
+    let x = Vec.with_capacity<u64>(n)
+    let speed = Vec.with_capacity<u64>(n)
+    let y = Vec.with_capacity<u64>(n)
+    let coins = Vec.with_capacity<u64>(n)
+    let team = Vec.with_capacity<u64>(n)
+    for i in 1..=n {
+        let id = if i % stride == 0 { i } else { 0 }
+        let p = particle(id)
+        ids.push(id)
+        x.push(p.x)
+        speed.push(p.speed)
+        y.push(p.y)
+        coins.push(p.coins)
+        team.push(p.team)
+    }
+    let ready = mark()
+    for _ in 0..rounds {
+        for i in 0..n {
+            if ids[i] != 0 { x[i] += speed[i] }
+        }
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    for i in 0..n {
+        let j = slot(i, n)
+        if ids[j] != 0 {
+            sum += ids[j] + x[j] + speed[j] + y[j] + coins[j] + team[j]
+        }
+    }
+    let check = sum.black_box()
+    sample(start, ready, advanced, mark(), check)
+}
+
+pub fn sparse(n: u64, rounds: u64, stride: u64) -> Sample {
+    let start = mark()
+    // Materialize the post-removal layout directly with the known live count.
+    let p = simweft.Population<Particle> {
+        rows: Vec.with_capacity<simweft.Row<Particle>>(n / stride),
+        slots: Vec.with_capacity<u64>(n + 1),
+    }
+    p.slots.push(0)
+    for i in 1..=n {
+        if i % stride == 0 {
+            let _ = p.add(particle(i))
+        } else {
+            p.slots.push(0)
+        }
+    }
+    scan_sparse(mut p, n, rounds, start)
+}
+
+// Same surviving IDs as sparse, but the world has already been fully occupied.
+// Include construction and deletion in init. Keep the actual row allocation.
+priv fn survivors(n: u64, stride: u64) -> simweft.Population<Particle> {
+    let p = simweft.Population.new<Particle>(n)
+    for i in 1..=n { let _ = p.add(particle(i)) }
+    for i in 1..=n {
+        if i % stride != 0 { let _ = p.remove(simweft.Agent { id: i }) }
+    }
+    p
+}
+
+pub fn removed(n: u64, rounds: u64, stride: u64) -> Sample {
+    let start = mark()
+    let p = survivors(n, stride)
+    scan_sparse(mut p, n, rounds, start)
+}
+
+priv fn scan_sparse(mut p: simweft.Population<Particle>, n: u64, rounds: u64, start: Mark) -> Sample {
+    let ready = mark()
+    for _ in 0..rounds {
+        for row in mut p.rows { row.state.x += row.state.speed }
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    for i in 0..n {
+        let a = simweft.Agent { id: slot(i, n) + 1 }
+        if a.read(p) is .Some(value) { sum += score(a.id, value) }
+    }
+    let check = sum.black_box()
+    sample(start, ready, advanced, mark(), check)
+}

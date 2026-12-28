@@ -1,0 +1,53 @@
+namespace measure
+
+@derive(Copy)
+pub struct Mark { ns: u64, calls: u64, bytes: u64 }
+
+@derive(Copy, std.Json)
+pub struct Phase { ns: u64, calls: u64, bytes: u64 }
+
+@derive(std.Json)
+pub struct Sample { init: Phase, update: Phase, lookup: Phase, checksum: u64 }
+
+pub fn mark() -> Mark {
+    Mark { ns: std.perf.now_ns(), calls: std.perf.heap_allocs(), bytes: std.perf.heap_bytes() }
+}
+
+priv fn phase(a: Mark, b: Mark) -> Phase {
+    Phase { ns: b.ns - a.ns, calls: b.calls - a.calls, bytes: b.bytes - a.bytes }
+}
+
+pub fn sample(a: Mark, b: Mark, c: Mark, d: Mark, checksum: u64) -> Sample {
+    Sample { init: phase(a, b), update: phase(b, c), lookup: phase(c, d), checksum }
+}
+
+// Each sample is one native process. Arguments and output are outside all phases.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 4 { return 2 }
+    let n = std.num.parse_u64(args[1]) ?? return 2
+    let rounds = std.num.parse_u64(args[2]) ?? return 2
+    let stride = std.num.parse_u64(args[3]) ?? return 2
+    if n == 0 || n > 1048576 || rounds == 0 || rounds > 1024 { return 2 }
+    if stride != 1 && stride != 4 { return 2 }
+    let name = args[0]
+    let result = if name == "wealth" && n <= 256 {
+        wealth(n, rounds)
+    } else if name == "alliance" && n <= 64 {
+        alliance(n, rounds) ?? return 1
+    } else if n & (n - 1) != 0 || n < stride {
+        return 2
+    } else if name == "records" {
+        records(n, rounds, stride)
+    } else if name == "columns" {
+        columns(n, rounds, stride)
+    } else if name == "sparse" {
+        sparse(n, rounds, stride)
+    } else if name == "removed" {
+        removed(n, rounds, stride)
+    } else {
+        return 2
+    }
+    std.sys.Stdio.write_out(std.json.encode(result)) ?? return 1
+    0
+}

@@ -1,0 +1,18 @@
+{
+  "wealth": {
+    "frames": 298,
+    "sha256": "8f2bb17841642f39ebd999bbb1c994d02c207e4bd164cad70dbaf23b455fcf56"
+  },
+  "limited": {
+    "frames": 298,
+    "sha256": "dfcad8b0a8a6b7a5ba2291816cc8fec78120e4cd698b8666e8bb7b2a719ebc67"
+  },
+  "alliance": {
+    "frames": 298,
+    "sha256": "264de474b4186539c8393e357bec53c4df5c2c7161fc36991b3d0b5bb8689dd5"
+  },
+  "intervention": {
+    "frames": 298,
+    "sha256": "564e19454ef3f4bfa84527cf3caa69041dd13eb883cb438ab3036fb1e89da801"
+  }
+}

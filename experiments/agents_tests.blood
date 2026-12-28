@@ -1,0 +1,40 @@
+namespace simweft
+
+test "P01 handles survive relocation and never alias replacements" {
+    let p = Population.new<u64>(1)
+    let a = p.add(10)
+    let b = p.add(20)
+    let c = p.add(30)
+    p.reverse()
+    assert p.rows[0].agent == c
+    assert a.read(p) == .Some(10)
+    assert b.read(p) == .Some(20)
+    assert p.remove(b)
+    assert !p.remove(b)
+    assert b.read(p).is_none()
+    assert !p.set(b, 42)
+    assert a.read(p) == .Some(10)
+    let d = p.add(99)
+    assert d.id > c.id
+    assert b.read(p).is_none()
+    assert p.set(d, 7)
+    assert d.read(p) == .Some(7)
+    assert !p.live(Agent { id: 0 })
+    assert !p.live(Agent { id: std.u64.MAX })
+}
+
+test "P01 empty, singleton and repeated swap removals" {
+    let p = Population.new<u64>(0)
+    p.reverse()
+    for i in 1u64..=64 {
+        let a = p.add(i * 10)
+        assert a.id == i
+    }
+    for i in 1u64..=64 {
+        let a = Agent { id: i }
+        assert a.read(p) == .Some(i * 10)
+        assert p.remove(a)
+        p.reverse()
+    }
+    assert p.rows.is_empty()
+}

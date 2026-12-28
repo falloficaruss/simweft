@@ -1,0 +1,6 @@
+.tools/
+.work/
+.blood/
+__pycache__/
+*.pyc
+.ruff_cache/

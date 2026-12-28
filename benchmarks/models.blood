@@ -1,0 +1,42 @@
+namespace measure
+
+// A final state checksum keeps the updates live and can be independently
+// checked against the same scenario's instrumented trace. No serialization
+// occurs between the start, ready and advanced markers.
+pub fn wealth(n: u64, rounds: u64) -> Sample {
+    let start = mark()
+    let q = simweft.Clock.new()
+    let _ = q.every(simweft.TICK, 0, .Tick)
+    let w = simweft.Wealth.new(n, 42, .All)
+    let ready = mark()
+    for step in 1..=rounds {
+        let _ = w.next_step(mut q, step)
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    for row in w.people.rows {
+        sum += row.agent.id * (row.state.cell + 16 * row.state.coins)
+    }
+    let check = sum.black_box()
+    sample(start, ready, advanced, advanced, check)
+}
+
+pub fn alliance(n: u64, rounds: u64) -> Sample fails { simweft.MissingAgent, simweft.AmbiguousGroup } {
+    let start = mark()
+    let q = simweft.Clock.new()
+    let _ = q.every(simweft.TICK, 0, .Tick)
+    let w = simweft.Alliances.new(n, 42)
+    let ready = mark()
+    for _ in 0..rounds {
+        let _ = q.next()
+        w.advance()?
+    }
+    let advanced = mark()
+    let sum: u64 = 0
+    for id in 1..w.society.next_id() {
+        let .Some(party) = w.society.get(simweft.Agent { id }) else { continue }
+        sum += id * (party.power + party.position + party.level)
+    }
+    let check = sum.black_box()
+    sample(start, ready, advanced, advanced, check)
+}

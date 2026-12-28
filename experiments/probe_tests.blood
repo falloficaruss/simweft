@@ -1,0 +1,9 @@
+namespace simweft
+
+test "P00 elementary calculation" {
+    assert probe(20, 22) == 42
+}
+
+test "P06 both host adapters check the relocated group's exact draw" {
+    assert probe_edges() == 5826225210743892911
+}

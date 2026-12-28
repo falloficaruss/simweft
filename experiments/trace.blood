@@ -1,0 +1,108 @@
+namespace simweft
+
+// Copy the queue for observation. Do not consume a model event or expose
+// the heap's physical layout. Cancelled tombstones have no future effect.
+@derive(std.Json)
+priv struct FrameClock {
+    step: u64, time: u64, serial: u64, pending: Vec<Event>,
+}
+
+priv fn frame_clock(q: Clock, step: u64) -> FrameClock {
+    let heap = q.pending.clone()
+    let pending = Vec.new<Event>()
+    while !heap.is_empty() {
+        let .Some(event) = heap.pop() else { break }
+        if q.active.contains(event.token) { pending.push(event) }
+    }
+    FrameClock { step, time: q.now, serial: q.serial, pending }
+}
+
+@derive(Copy, std.Json)
+priv struct Balance { id: u64, cell: u64, coins: u64 }
+
+@derive(std.Json)
+priv struct WealthFrame {
+    clock: FrameClock, seed: u64, next_id: u64, rule: str, agents: Vec<Balance>,
+}
+
+priv fn observe_wealth(w: Wealth, move clock: FrameClock, mut trace: std.bytes.Bytes) {
+    let agents = Vec.new<Balance>()
+    let next_id = w.people.slots.len()
+    for id in 1..next_id {
+        let a = Agent { id }
+        let .Some(wallet) = a.read(w.people) else { continue }
+        agents.push(Balance { id, cell: wallet.cell, coins: wallet.coins })
+    }
+    let rule = if w.rule == .One { "one" } else { "all" }
+    trace.push_str(std.json.encode(WealthFrame { clock, seed: w.seed, rule, next_id, agents }))
+    trace.push_byte(10)
+}
+
+@derive(std.Json)
+priv struct PartyState { id: u64, power: u64, position: u64, level: u64, name: str }
+
+@derive(std.Json, Ord)
+priv struct LinkState { member: u64, group: u64, relation: str }
+
+@derive(std.Json)
+priv struct AllianceFrame {
+    clock: FrameClock, seed: u64, next_id: u64, agents: Vec<PartyState>, edges: Vec<LinkState>,
+}
+
+priv fn observe_alliances(w: Alliances, seed: u64, move clock: FrameClock, mut trace: std.bytes.Bytes) {
+    let agents = Vec.new<PartyState>()
+    let next_id = w.society.agents.slots.len()
+    for id in 1..next_id {
+        let a = Agent { id }
+        let .Some(party) = a.read(w.society.agents) else { continue }
+        let name: str = ""
+        for label in w.society.names {
+            if label.agent == a { name = label.name.clone(); break }
+        }
+        agents.push(PartyState { id, power: party.power, position: party.position, level: party.level, name })
+    }
+    let edges = Vec.new<LinkState>()
+    for e in w.society.edges {
+        edges.push(LinkState { member: e.member.id, group: e.group.id, relation: e.relation.clone() })
+    }
+    edges.sort()
+    trace.push_str(std.json.encode(AllianceFrame { clock, seed, next_id, agents, edges }))
+    trace.push_byte(10)
+}
+
+/// One activation per population. Choice 0 and 1 run the two receipt policies.
+/// Choice 2 uses the multi-level alliance model. Choice 3 limits transfers
+/// between the first two ticks. Reverse perturbs physical layout only.
+@export("simulate")
+pub fn simulate(choice: u32, seed: u64, count: u32, steps: u32, reverse: u32, mut out: [u8]) -> u32 {
+    if choice > 3 || count == 0 || count > 256 || steps > 64 || reverse > 1 { return 0 }
+    if choice == 2 && count > 64 { return 0 }
+    let n = count.to_u64()
+    let trace = std.bytes.Bytes.new()
+    let q = Clock.new()
+    let _ = q.every(TICK, 0, .Tick)
+    if choice == 2 {
+        let w = Alliances.new(n, seed)
+        observe_alliances(w, seed, frame_clock(q, 0), mut trace)
+        for step in 1..(steps.to_u64() + 1) {
+            let .Some(event) = q.next() else { return 0 }
+            if event.kind != .Tick { return 0 }
+            if reverse == 1 { w.society.agents.reverse() }
+            w.advance() ?? return 0
+            observe_alliances(w, seed, frame_clock(q, step), mut trace)
+        }
+    } else {
+        let w = Wealth.new(n, seed, if choice == 1 { .One } else { .All })
+        if choice == 3 { let _ = q.at(15, 0, .Signal(1)) }
+        observe_wealth(w, frame_clock(q, 0), mut trace)
+        for step in 1..(steps.to_u64() + 1) {
+            if reverse == 1 { w.people.reverse() }
+            if !w.next_step(mut q, step) { return 0 }
+            observe_wealth(w, frame_clock(q, step), mut trace)
+        }
+    }
+    if trace.len() > out.len() { return 0 }
+    let src = trace.view_of()
+    for i in 0..src.len() { out[i] = src[i] }
+    src.len().to_u32()
+}

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Local M0 driver. Run from the repository root.
+set -euo pipefail
+cd "$(dirname "$0")"
+source tools/environment
+export PYTHONDONTWRITEBYTECODE=1
+export BLOOD_NO_VERDICT_CACHE=1
+export LC_ALL=C.UTF-8
+
+usage() {
+    cat <<'HELP'
+Usage: ./lab COMMAND [OPTIONS]
+
+  bootstrap          Fetch and verify local tools for Ubuntu 24.04 x86-64
+  test               Type-check, lint and run native Blood unit tests
+  build              Build native and wasm32 lab modules
+  verify             Test and compare full native/WASM trajectories
+  browser            Compare native and headless Chromium via Playwright
+  mesa               Verify trajectories against a local Mesa checkout too
+  run MODEL          Print JSON Lines for wealth, limited, alliance or intervention
+                     [--seed 42] [--count 32] [--steps 16] [--reverse]
+                     [--backend native|wasm]
+  compare A B        Locate the first differing field in two JSONL traces
+  bench              Run interleaved native benchmarks [--trials 9]
+  all                Test (also VM and guarded release), verify with Mesa, measure
+
+After bootstrap all commands are offline. Set MESA_ROOT and MESA_PYTHON
+to override the sibling checkout and the local Mesa Python environment.
+Set BROWSER_PYTHON to a Python interpreter with Playwright and Chromium.
+HELP
+}
+
+action=${1:-help}
+shift || true
+case "$action" in
+    help|--help|-h) usage; exit 0 ;;
+    bootstrap) exec tools/bootstrap ;;
+    compare) exec python3 tools/verify.py compare "$@" ;;
+    test|build|verify|browser|mesa|run|bench|all) ;;
+    *) usage >&2; exit 2 ;;
+esac
+mkdir -p .work
+if [[ ! -x .tools/blood/blood || ! -x "$BLOOD_CC" || ! -x "$BLOOD_WASM_LD" ]]; then
+    echo 'Run ./lab bootstrap to prepare the project-local tools.' >&2
+    exit 1
+fi
+[[ "$(blood --version)" == "blood 0.0.25 "* ]] || { echo 'Expected Blood 0.0.25' >&2; exit 1; }
+
+unit_tests() {
+    blood check --all-errors
+    blood lint
+    blood test --engine native
+}
+
+modules() {
+    blood build simweft --release --emit cdylib --emit-header .work/lab.h -o .work/lab.so
+    blood build simweft --release --emit cdylib --target wasm32-unknown-unknown -o .work/lab.wasm
+}
+
+mesa_verify() {
+    local checkout=${MESA_ROOT:-"$root/../mesa"}
+    local interpreter=${MESA_PYTHON:-"$HOME/miniforge3/envs/mesa/bin/python"}
+    if [[ ! -f "$checkout/mesa/experimental/meta_agents/meta_agents_api.py" || ! -x "$interpreter" ]]; then
+        echo 'Mesa control unavailable. Set MESA_ROOT and MESA_PYTHON. Use ./lab verify for native/WASM alone.' >&2
+        return 1
+    fi
+    git -C "$checkout" rev-parse HEAD
+    MESA_ROOT="$checkout" PYTHONPATH="$checkout" "$interpreter" -B tools/verify.py mesa
+}
+
+measure() {
+    blood build measure.main --release -o .work/measure
+    python3 tools/benchmark.py "$@"
+}
+
+case "$action" in
+    test) unit_tests ;;
+    build) modules ;;
+    verify) unit_tests; modules; python3 tools/verify.py verify ;;
+    browser)
+        modules
+        interpreter=${BROWSER_PYTHON:-python3}
+        if [[ -z "${BROWSER_PYTHON:-}" ]] && ! python3 -c 'import playwright' 2>/dev/null; then
+            fallback=${MESA_PYTHON:-"$HOME/miniforge3/envs/mesa/bin/python"}
+            if [[ -x "$fallback" ]]; then interpreter=$fallback; fi
+        fi
+        "$interpreter" -B tools/browser.py
+        ;;
+    mesa) modules; mesa_verify ;;
+    run) modules >&2; python3 tools/verify.py run "$@" ;;
+    bench) modules; measure "$@" ;;
+    all)
+        unit_tests
+        blood test --engine vm --skip-tag host_perf
+        blood test --engine native --release --guard
+        modules
+        mesa_verify
+        measure "$@"
+        ;;
+esac

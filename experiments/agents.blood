@@ -1,0 +1,66 @@
+namespace simweft
+
+/// A value handle scoped to one world. Zero is reserved, IDs never follow row moves.
+@derive(Copy, Eq, Ord, Show)
+pub struct Agent { id: u64 }
+
+@derive(Copy)
+pub struct Row<T: std.Copy> { agent: Agent, state: T }
+
+/// Dense typed rows. Directory entries are one-based so zero means removed.
+pub struct Population<T: std.Copy> {
+    rows: Vec<Row<T>>,
+    slots: Vec<u64>,
+}
+
+pub fn Population.new<T: std.Copy>(capacity: u64) -> Population<T> {
+    let slots = Vec.with_capacity<u64>(capacity + 1)
+    slots.push(0)
+    Population { rows: Vec.with_capacity<Row<T>>(capacity), slots }
+}
+
+pub fn Population.add<T: std.Copy>(mut p: Population<T>, state: T) -> Agent {
+    let agent = Agent { id: p.slots.len() }
+    p.rows.push(Row { agent, state })
+    p.slots.push(p.rows.len())
+    agent
+}
+
+pub fn Population.live<T: std.Copy>(p: Population<T>, a: Agent) -> bool {
+    a.id < p.slots.len() && p.slots[a.id] != 0
+}
+
+pub fn Agent.read<T: std.Copy>(a: Agent, p: Population<T>) -> Option<T> {
+    if !p.live(a) { return .None }
+    .Some(p.rows[p.slots[a.id] - 1].state)
+}
+
+pub fn Population.set<T: std.Copy>(mut p: Population<T>, a: Agent, state: T) -> bool {
+    if !p.live(a) { return false }
+    let i = p.slots[a.id] - 1
+    p.rows[i].state = state
+    true
+}
+
+pub fn Population.remove<T: std.Copy>(mut p: Population<T>, a: Agent) -> bool {
+    if !p.live(a) { return false }
+    let i = p.slots[a.id] - 1
+    let _ = p.rows.swap_remove(i) ?? return false
+    p.slots[a.id] = 0
+    if i < p.rows.len() {
+        let moved_id = p.rows[i].agent.id
+        p.slots[moved_id] = i + 1
+    }
+    true
+}
+
+/// Perturb physical layout while keeping the model's logical state unchanged.
+pub fn Population.reverse<T: std.Copy>(mut p: Population<T>) {
+    let n = p.rows.len()
+    for i in 0..(n / 2) {
+        let j = n - 1 - i
+        p.rows.swap(i, j)
+        p.slots[p.rows[i].agent.id] = i + 1
+        p.slots[p.rows[j].agent.id] = j + 1
+    }
+}

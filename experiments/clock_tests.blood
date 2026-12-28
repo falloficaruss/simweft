@@ -1,0 +1,46 @@
+namespace simweft
+
+priv fn next_kind(mut q: Clock) -> Option<Kind> { .Some(q.next()?.kind) }
+
+test "P03 recurring steps share a clock with intervening and tied events" {
+    let q = Clock.new()
+    let .Some(tick) = q.every(10, 1, .Tick) else { assert false; return }
+    let _ = q.at(15, 4, .Signal(7))
+    let _ = q.at(20, 0, .Signal(8))
+    let _ = q.at(20, 0, .Signal(9))
+    assert next_kind(mut q) == .Some(.Tick)
+    assert q.now == 10
+    assert next_kind(mut q) == .Some(.Signal(7))
+    assert q.now == 15
+    assert q.at(14, 0, .Tick).is_none()
+    assert next_kind(mut q) == .Some(.Signal(8))
+    assert next_kind(mut q) == .Some(.Signal(9))
+    assert next_kind(mut q) == .Some(.Tick)
+    assert q.now == 20
+    assert q.cancel(tick)
+    assert !q.cancel(tick)
+    assert q.next().is_none()
+    assert q.now == 20
+}
+
+test "P03 cancellation, zero interval and time boundary" {
+    let q = Clock.new()
+    assert q.every(0, 0, .Tick).is_none()
+    let .Some(cancelled) = q.at(1, 0, .Signal(1)) else { assert false; return }
+    assert q.cancel(cancelled)
+    let _ = q.every(std.u64.MAX, 0, .Tick)
+    assert next_kind(mut q) == .Some(.Tick)
+    assert q.now == std.u64.MAX
+    assert q.next().is_none()
+    assert q.every(1, 0, .Tick).is_none()
+}
+
+test "P03 a rescheduled tick goes behind an earlier insertion at equal priority" {
+    let q = Clock.new()
+    let _ = q.every(5, 0, .Tick)
+    let _ = q.at(10, 0, .Signal(7))
+    assert next_kind(mut q) == .Some(.Tick)
+    assert next_kind(mut q) == .Some(.Signal(7))
+    assert next_kind(mut q) == .Some(.Tick)
+    assert q.now == 10
+}

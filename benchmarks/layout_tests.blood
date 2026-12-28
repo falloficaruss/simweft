@@ -1,0 +1,32 @@
+namespace measure
+
+test "P02 swap removals shrink the active range and preserve the surviving IDs" {
+    let p = survivors(128, 4)
+    assert p.rows.len() == 32
+    assert p.slots.len() == 129
+    for id in 1u64..=128 {
+        let a = simweft.Agent { id }
+        assert p.live(a) == (id % 4 == 0)
+        if a.read(p) is .Some(value) { assert value.x == id }
+    }
+}
+
+@tag("host_perf")
+test "P02 native retained capacity and scalar sums for dense and sparse IDs" {
+    // Blood 0.0.25's VM returns the current length for Vec.cap(). Measure the
+    // physical allocation alongside the other native performance counters.
+    let p = survivors(128, 4)
+    assert p.rows.cap() == 128
+    for stride in [1u64, 4u64] {
+        let expected: u64 = 0
+        for i in 1u64..=128 {
+            if i % stride != 0 { continue }
+            let p = particle(i)
+            expected += i + p.x + p.speed * 8 + p.speed + p.y + p.coins + p.team
+        }
+        assert records(128, 8, stride).checksum == expected
+        assert columns(128, 8, stride).checksum == expected
+        assert sparse(128, 8, stride).checksum == expected
+        assert removed(128, 8, stride).checksum == expected
+    }
+}

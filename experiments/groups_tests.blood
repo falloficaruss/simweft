@@ -1,0 +1,154 @@
+namespace simweft
+
+test "P05 automatic reuse, disjoint names and atomic ambiguous matches" {
+    let s = Society.new<u64>(8)
+    let a = s.add(1)
+    let b = s.add(2)
+    let c = s.add(3)
+    let first = s.create("Team", [a, a], 10)?
+    assert s.edges.len() == 1
+    let again = s.create("Team", [b, a], 11)?
+    assert first == again
+    assert first.read(s.agents) == .Some(11)
+    let second = s.create("Team", [c], 12)?
+    assert second != first
+    let ambiguous = try {
+        let _ = s.create("Team", [a, c], 99)?
+        false
+    } catch {
+        AmbiguousGroup { .. } => true
+        _ => ?
+    }
+    assert ambiguous
+    assert s.edges.len() == 3
+    assert s.agents.rows.len() == 5
+    assert first.read(s.agents) == .Some(11)
+    assert second.read(s.agents) == .Some(12)
+    assert s.members_of(first, .None) == [a, b]
+    assert s.members_of(second, .None) == [c]
+}
+
+test "P05 relation labels, two directions and immutable snapshots" {
+    let s = Society.new<u64>(4)
+    let a = s.add(1)
+    let home = s.create("Home", [a], 2)?
+    let work = s.create("Work", [a], 3)?
+    s.add_member(work, a, "lead")?
+    s.add_member(work, a, "lead")?
+    assert s.groups_of(a, .None) == [home, work]
+    assert s.groups_of(a, .Some("lead")) == [work]
+    assert s.members_of(work, .Some("lead")) == [a]
+    let before = s.snapshot(a)
+    s.remove_member(work, a, "lead")
+    assert before.len() == 3
+    assert s.snapshot(a).len() == 2
+    assert s.groups_of(a, .Some("lead")).is_empty()
+    assert s.groups_of(a, .Some("member")) == [home, work]
+}
+
+test "P05 cycles terminate and shortest path wins with overlapping membership" {
+    let s = Society.new<u64>(8)
+    let a = s.add(1)
+    let b = s.add(2)
+    let c = s.add(3)
+    let squad = s.create("Squad", [a, b], 4)?
+    let team = s.create("Team", [squad, a], 5)?
+    s.add_member(squad, team, "member")?
+    s.add_member(team, c, "advisor")?
+    assert s.at_level(team, 0, .Some("member"))? == [team]
+    assert s.at_level(team, 1, .Some("member"))? == [a, squad]
+    assert s.at_level(team, 1, .None)? == [a, c, squad]
+    assert s.at_level(team, 2, .None)? == [b]
+    assert s.at_level(team, 3, .None)?.is_empty()
+}
+
+test "P05 deactivation keeps the agent, dissolution removes only its own links" {
+    let s = Society.new<u64>(8)
+    let a = s.add(1)
+    let b = s.add(2)
+    let team = s.create("Team", [a, b], 3)?
+    let union = s.create("Union", [team, b], 4)?
+    let prior = s.deactivate(team)
+    assert prior.len() == 3
+    assert s.agents.live(team)
+    assert s.members_of(union, .None) == [b]
+    s.add_member(team, a, "member")?
+    let _ = s.dissolve(team)
+    assert !s.agents.live(team)
+    assert s.agents.live(a)
+    assert s.snapshot(a).is_empty()
+    assert s.snapshot(b).len() == 1
+    let _ = s.dissolve(b)
+    assert s.snapshot(union).is_empty()
+    let invalid: Option<Agent> = try s.create("Team", [a, b], 5)
+    assert invalid.is_none()
+    assert (try s.add_member(union, b, "lead")).is_err()
+    assert (try s.at_level(team, 1, .None)).is_err()
+    assert s.edges.is_empty()
+    assert s.agents.rows.len() == 2
+}
+
+test "P01 P03 P05 a pending delivery cannot follow a removed agent into a reused row" {
+    let s = Society.new<u64>(4)
+    let recipient = s.add(10)
+    let team = s.create("Team", [recipient], 20)?
+    let q = Clock.new()
+    let _ = q.every(10, 1, .Tick)
+    let _ = q.at(15, 1, .Signal(recipient.id))
+    let _ = q.at(20, 0, .Signal(recipient.id))
+    assert next_kind(mut q) == .Some(.Tick)
+    let .Some(removal) = q.next() else { assert false; return }
+    assert removal.time == 15
+    let .Signal(id) = removal.kind else { assert false; return }
+    assert s.remove(Agent { id })
+    let replacement = s.add(30)
+    let .Some(delivery) = q.next() else { assert false; return }
+    let .Signal(target) = delivery.kind else { assert false; return }
+    assert !s.set(Agent { id: target }, 999)
+    assert next_kind(mut q) == .Some(.Tick)
+    assert q.now == 20
+    assert s.members_of(team, .None).is_empty()
+    assert team.read(s.agents) == .Some(20)
+    assert replacement.read(s.agents) == .Some(30)
+}
+
+test "P05 ordinary removal cleans incident edges and preserves a saved view" {
+    let s = Society.new<u64>(1)
+    let a = s.add(1)
+    let b = s.add(2)
+    let group = s.create("Team", [a, b], 3)?
+    s.add_member(group, a, "lead")?
+    s.add_member(a, b, "assistant")?
+    let view = s.query_memberships(a, .Some("lead"))
+    assert view.len() == 1 && view[0].group == group
+    assert s.remove(a)
+    assert !s.remove(a)
+    assert s.get(a).is_none()
+    assert view[0].member == a && view[0].relation == "lead"
+    assert s.snapshot(a).is_empty()
+    assert s.groups_of(b, .None) == [group]
+    assert s.members_of(group, .None) == [b]
+    assert s.edges.len() == 1
+    assert s.dissolve(group).len() == 1
+    assert s.names.is_empty()
+    assert s.get(b) == .Some(2)
+    assert s.create("Team", [b], 4)?.id > group.id
+}
+
+test "P05 labelled overlap reuses a group and a rejected request is atomic" {
+    let s = Society.new<u64>(2)
+    let a = s.add(1)
+    let b = s.add(2)
+    let group = s.create("Lab", [a], 7)?
+    s.add_member(group, b, "supervisor")?
+    assert s.create("Lab", [b], 8)? == group
+    assert s.snapshot(b).len() == 2
+    assert s.get(group) == .Some(8)
+    let before = s.next_id()
+    let missing = Agent { id: before }
+    let rejected: Option<Agent> = try s.create("Lab", [b, missing], 9)
+    assert rejected.is_none()
+    assert s.get(group) == .Some(8)
+    assert s.next_id() == before
+    assert s.snapshot(group).len() == 3
+}

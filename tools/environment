@@ -1,0 +1,7 @@
+# Source only within a project command or subshell.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$root/.tools/blood:$root/.tools/llvm/usr/lib/llvm-18/bin:$root/.tools/llvm/usr/bin:$PATH"
+export BLOOD_CC="$root/.tools/llvm/usr/lib/llvm-18/bin/clang"
+export BLOOD_WASM_LD="$root/.tools/llvm/usr/lib/llvm-18/bin/wasm-ld"
+export BLOOD_TOOLCHAIN=local
+export LD_LIBRARY_PATH="$root/.tools/llvm/usr/lib/x86_64-linux-gnu:$root/.tools/llvm/usr/lib/llvm-18/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
